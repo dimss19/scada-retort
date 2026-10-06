@@ -1,0 +1,133 @@
+import { useEffect, useRef } from 'react';
+import {
+    getGrantedPorts,
+    describeSerialPort,
+    scanBrowserPorts,
+    startBrowserLogging,
+    getSharedBrowserConnection,
+    setSharedBrowserConnection,
+    setBrowserLogStats,
+    subscribeSharedBrowserConnection,
+    saveUsbSession,
+    loadUsbSession,
+} from './webSerialModbus';
+
+/**
+ * Host logger global — dipasang sekali di AuthenticatedLayout.
+ * - Selama USB terhubung (shared), logging 1 detik ke VPS tetap jalan
+ *   walau user pindah halaman (monitoring -> historian -> dsb).
+ * - Setelah refresh browser: sambung ulang otomatis ke USB yg sama
+ *   (port yg sudah diizinkan Chrome tidak perlu pilih ulang).
+ * Tidak menampilkan UI apa pun.
+ */
+export default function BrowserLoggerHost() {
+    // Persistensi sesi USB
+    useEffect(
+        () =>
+            subscribeSharedBrowserConnection(() => {
+                const cur = getSharedBrowserConnection();
+                if (!cur) {
+                    saveUsbSession(null);
+                    return;
+                }
+                const granted: Promise<any[]> = getGrantedPorts();
+                granted
+                    .then((ports) => {
+                        saveUsbSession({
+                            controllerId: cur.controllerId,
+                            slave: cur.slave,
+                            label: cur.label,
+                            portIndex: Math.max(0, ports.indexOf(cur.port)),
+                        });
+                    })
+                    .catch(() => undefined);
+            }),
+        [],
+    );
+
+    // Auto-reconnect setelah refresh
+    useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            if (getSharedBrowserConnection()) return;
+            const session = loadUsbSession();
+            if (!session) return;
+            let ports: any[] = [];
+            try {
+                ports = await getGrantedPorts();
+            } catch {
+                return;
+            }
+            if (ports.length === 0 || cancelled) return;
+            const ordered = [
+                ports[session.portIndex] ?? ports[0],
+                ...ports.filter((_, i) => i !== session.portIndex),
+            ].filter(Boolean);
+            const slaves = [session.slave, 1, 2, 3].filter((v, i, a) => a.indexOf(v) === i);
+            try {
+                const found = await scanBrowserPorts(ordered, slaves);
+                if (cancelled) return;
+                const label = `${describeSerialPort(found.port, ports.indexOf(found.port))} (slave ${found.slave})`;
+                setSharedBrowserConnection({
+                    port: found.port,
+                    label,
+                    slave: found.slave,
+                    pv: found.pv,
+                    connectedAt: Date.now(),
+                    controllerId: session.controllerId,
+                });
+            } catch {
+                // Perangkat dicabut / mati — biarkan user pilih ulang manual.
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    // Logger: tepat SATU loop per port. Guard ini penting — notifikasi
+    // shared juga datang dari update PV/teks, bukan hanya ganti port.
+    // Tanpa guard, setiap tick melahirkan loop baru (bacaan berlipat).
+    const activePortRef = useRef<any | null>(null);
+    const stopRef = useRef<(() => void) | null>(null);
+
+    useEffect(
+        () =>
+            subscribeSharedBrowserConnection(() => {
+                const cur = getSharedBrowserConnection();
+                if (!cur) {
+                    stopRef.current?.();
+                    stopRef.current = null;
+                    activePortRef.current = null;
+                    setBrowserLogStats({ active: false, pv: null, controllerId: null });
+                    return;
+                }
+                if (cur.port === activePortRef.current) return; // loop sudah jalan
+                stopRef.current?.();
+                activePortRef.current = cur.port;
+                const csrf = (document.querySelector('meta[name="csrf-token"]') as any)?.content || '';
+                setBrowserLogStats({ active: true, count: 0, pv: null, lastError: null, controllerId: cur.controllerId });
+                const stop = startBrowserLogging({
+                    postUrl: route('tn.ingest-reading', cur.controllerId),
+                    getConnection: () => {
+                        const c = getSharedBrowserConnection();
+                        return c ? { port: c.port, slave: c.slave } : null;
+                    },
+                    intervalMs: 1000,
+                    csrfToken: csrf,
+                    onTick: ({ count, pv }) => {
+                        // Hanya update stats — JANGAN setShared* di sini
+                        // agar tidak memicu subscriber & melahirkan loop baru.
+                        setBrowserLogStats({ active: true, count, pv, lastError: null, controllerId: cur.controllerId });
+                    },
+                    onError: (message) => {
+                        setBrowserLogStats({ active: true, lastError: message, controllerId: cur.controllerId });
+                    },
+                });
+                stopRef.current = stop;
+            }),
+        [],
+    );
+
+    return null;
+}

@@ -12,7 +12,7 @@ interface Props {
     serialPort?: string | null;
 }
 
-export default function TnNormalMonitor({ controllerModel = 'TNH', telemetry, history, isOnline, serialPort }: Props) {
+export default function TnNormalMonitor({ controllerModel = 'TN', telemetry, history, isOnline, serialPort }: Props) {
     const heatingLogs = useMemo(() => history
         .filter((item) => Number(item.heating_mv ?? 0) > 0)
         .slice(-100)

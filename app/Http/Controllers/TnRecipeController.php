@@ -69,6 +69,26 @@ class TnRecipeController extends Controller {
     
     public function apply(Request $request, TnRecipeTemplate $recipe, $tnId = null)
     {
+        // Jalur browser: register sudah ditulis langsung via USB (Web Serial),
+        // server tinggal sinkron cache + database tanpa menyentuh Modbus/MQTT.
+        if ($request->boolean('browser_written')) {
+            $tn = $tnId ? \App\Models\TnController::find($tnId) : null;
+            if (!$tn) {
+                $tn = \App\Models\TnController::where('is_online', true)->first() ?? \App\Models\TnController::first();
+            }
+            if (!$tn) {
+                return response()->json(['success' => false, 'error' => 'Tidak ada TN Controller yang terdaftar.'], 500);
+            }
+            $recipe->load('steps');
+            $this->cachePatternData($recipe, $tn);
+            $pNum = (int)($recipe->pattern_number ?? 0);
+            $msg = "Pattern '{$recipe->name}' (PTN.{$pNum}) berhasil ditulis via USB browser ke {$tn->name}.";
+            if ($request->wantsJson()) {
+                return response()->json(['success' => true, 'message' => $msg]);
+            }
+            return back()->with('success', $msg);
+        }
+
         $writeRes = $this->writeRecipeToDevice($recipe, $tnId);
         if (!$writeRes['success']) {
             if ($request->wantsJson()) {
@@ -84,6 +104,149 @@ class TnRecipeController extends Controller {
             return response()->json(['success' => true, 'message' => $msg]);
         }
         return back()->with('success', $msg);
+    }
+
+    /**
+     * Hitung nilai register Modbus untuk sebuah recipe (murni, tanpa I/O).
+     * Dipakai jalur server (writeRecipeToDevice) maupun browser (devicePayload).
+     * Layout: reg 204 = nomor pattern; 200-208 = config 9 register;
+     * 209-248 = 20 step x (SV x10, durasi).
+     *
+     * @return array{pattern_number:int, config:array<int>, steps:array<int>}
+     */
+    protected function buildDeviceRegisters(TnRecipeTemplate $recipe): array
+    {
+        $recipe->load('steps');
+        $pNum = (int)($recipe->pattern_number ?? 0);
+        $endStates = ['STOP' => 0, 'HOLD' => 1, 'NEXT' => 2, 'PRE' => 3];
+        $endStateVal = $endStates[$recipe->pattern_end_state] ?? 0;
+        $stepCount = count($recipe->steps);
+
+        $configValues = [
+            $recipe->time_unit === 'HH.MM' ? 1 : 0,
+            $recipe->start_condition === 'SPV' ? 1 : 0,
+            (int)($recipe->wait_width ?? 20),
+            (int)($recipe->wait_time ?? 0),
+            $pNum,
+            (int)($recipe->repetitions ?? 0),
+            $endStateVal,
+            (int)($recipe->pid_group ?? 0),
+            $stepCount,
+        ];
+
+        $stepRegisters = array_fill(0, 40, 0);
+        foreach ($recipe->steps as $idx => $step) {
+            if ($idx >= 20) break;
+            $sv = (float)($step->target_sv ?? 0);
+            if ($sv > 300) {
+                $sv = $sv / 10.0;
+            }
+            $svVal = (int)round($sv * 10);
+            $stepRegisters[$idx * 2] = $svVal;
+            $stepRegisters[($idx * 2) + 1] = (int)($step->duration ?? 0);
+        }
+
+        return ['pattern_number' => $pNum, 'config' => $configValues, 'steps' => $stepRegisters];
+    }
+
+    protected function cachePatternData(TnRecipeTemplate $recipe, $tn): void
+    {
+        $recipe->load('steps');
+        $pNum = (int)($recipe->pattern_number ?? 0);
+        $machineCode = $tn->machine?->machine_code ?? 'RT-001';
+
+        $stepsPayload = [];
+        foreach ($recipe->steps as $idx => $step) {
+            if ($idx >= 20) break;
+            $sv = (float)($step->target_sv ?? 0);
+            if ($sv > 300) {
+                $sv = $sv / 10.0;
+            }
+            $stepsPayload[] = [
+                'step_number' => (int)($step->step_number ?? $idx),
+                'step_name' => $step->step_name ?: ("Step " . ($idx + 1)),
+                'target_sv' => $sv,
+                'duration' => (int)($step->duration ?? 0),
+                'end_action' => $step->end_action ?? 'CONT',
+            ];
+        }
+
+        \Illuminate\Support\Facades\Cache::put("esp_pattern_{$machineCode}", [
+            'machine_code' => $machineCode,
+            'pattern_number' => $pNum,
+            'time_unit' => $recipe->time_unit ?? 'MM.SS',
+            'pattern_end_state' => $recipe->pattern_end_state ?? 'STOP',
+            'steps' => $stepsPayload,
+        ], now()->addDays(30));
+    }
+
+    /** Payload register untuk ditulis browser via USB (tanpa menyentuh Modbus server). */
+    public function devicePayload(TnRecipeTemplate $recipe)
+    {
+        return response()->json(array_merge(
+            ['success' => true],
+            $this->buildDeviceRegisters($recipe)
+        ));
+    }
+
+    /**
+     * Simpan hasil scan pattern yg dibaca browser via USB.
+     * Body: tn_id, pattern_number (0-9), config (9 int), steps (40 int).
+     * Parsing sama persis dengan scanAllPatterns().
+     */
+    public function scanSave(Request $request)
+    {
+        $validated = $request->validate([
+            'tn_id' => ['required', 'exists:tn_controllers,id'],
+            'pattern_number' => ['required', 'integer', 'min:0', 'max:9'],
+            'config' => ['required', 'array', 'size:9'],
+            'config.*' => ['integer'],
+            'steps' => ['required', 'array', 'size:40'],
+            'steps.*' => ['integer'],
+        ]);
+
+        $tn = \App\Models\TnController::findOrFail($validated['tn_id']);
+        $configData = array_values($validated['config']);
+        $stepsData = array_values($validated['steps']);
+        $p = (int)$validated['pattern_number'];
+        $stepCount = (int)($configData[8] ?? 0);
+
+        if ($stepCount <= 0) {
+            return response()->json(['success' => false, 'message' => "Pattern {$p} kosong (0 step), tidak disimpan."], 422);
+        }
+
+        $template = DB::transaction(function () use ($p, $configData, $stepsData, $stepCount, $tn, $request) {
+            $template = TnRecipeTemplate::create([
+                'recipe_code' => 'P' . $p . '-' . uniqid(),
+                'name' => 'Pattern ' . $p . ($tn->name && strtolower(trim($tn->name)) !== 'asa' ? ' (' . $tn->name . ')' : ''),
+                'status' => 'Draft',
+                'version' => '1.0',
+                'revision' => 1,
+                'created_by' => $request->user()->id,
+                'time_unit' => $configData[0] == 0 ? 'MM.SS' : 'HH.MM',
+                'start_condition' => $configData[1] == 0 ? 'SSV' : 'SPV',
+                'wait_width' => $configData[2] ?? 0,
+                'wait_time' => $configData[3] ?? 0,
+                'pattern_number' => $p,
+                'repetitions' => $configData[5] ?? 0,
+                'pattern_end_state' => ['STOP', 'HOLD', 'NEXT', 'PRE'][$configData[6] ?? 0] ?? 'STOP',
+                'pid_group' => $configData[7] ?? 0,
+                'step_count' => $stepCount,
+                'process_parameters' => ['scanned_from' => $tn->id, 'via' => 'browser-usb'],
+            ]);
+
+            for ($i = 0; $i < $stepCount; $i++) {
+                $template->steps()->create([
+                    'step_number' => $i + 1,
+                    'step_name' => 'Step ' . ($i + 1),
+                    'target_sv' => $stepsData[$i * 2] ?? 0,
+                    'duration' => $stepsData[($i * 2) + 1] ?? 0,
+                ]);
+            }
+            return $template;
+        });
+
+        return response()->json(['success' => true, 'message' => "Pattern {$p} tersimpan ({$stepCount} step).", 'recipe_id' => $template->id]);
     }
 
     protected function writeRecipeToDevice(TnRecipeTemplate $recipe, $tnId = null): array
@@ -104,74 +267,23 @@ class TnRecipeController extends Controller {
         $pNum = (int)($recipe->pattern_number ?? 0);
         $machineCode = $tn->machine?->machine_code ?? 'RT-001';
 
-        // Prepare steps array for ESP32 and Modbus registers
-        $stepsPayload = [];
-        foreach ($recipe->steps as $idx => $step) {
-            if ($idx >= 20) break;
-            $sv = (float)($step->target_sv ?? 0);
-            if ($sv > 300) {
-                $sv = $sv / 10.0;
-            }
-
-            $stepsPayload[] = [
-                'step_number' => (int)($step->step_number ?? $idx),
-                'step_name' => $step->step_name ?: ("Step " . ($idx + 1)),
-                'target_sv' => $sv,
-                'duration' => (int)($step->duration ?? 0),
-                'end_action' => $step->end_action ?? 'CONT',
-            ];
-        }
-
-        $patternData = [
-            'machine_code' => $machineCode,
-            'pattern_number' => $pNum,
-            'time_unit' => $recipe->time_unit ?? 'MM.SS',
-            'pattern_end_state' => $recipe->pattern_end_state ?? 'STOP',
-            'steps' => $stepsPayload,
-        ];
-
         // Store in cache so UI and ESP monitor immediately see it
-        \Illuminate\Support\Facades\Cache::put("esp_pattern_{$machineCode}", $patternData, now()->addDays(30));
+        $this->cachePatternData($recipe, $tn);
 
         // 1. Primary write: Dispatch via MQTT to ESP32 (which writes to Autonics TN via RS485 Modbus RTU)
         $device = \App\Models\Device::where('machine_code', $machineCode)->first() ?? (object)['machine_code' => $machineCode];
         $mqttService = app(\App\Services\MqttService::class);
-        $mqttPublished = $mqttService->publishPattern($device, $patternData);
+        $mqttPublished = $mqttService->publishPattern($device, \Illuminate\Support\Facades\Cache::get("esp_pattern_{$machineCode}"));
 
         // 2. Secondary fallback: Direct serial if local port is configured on server
         if ($tn->serial_port && $tn->serial_port !== 'auto') {
             try {
                 $modbus = app(\App\Services\TnModbusService::class);
-                $pSelectRes = $modbus->writeSingleRegister($tn, 204, $pNum);
+                $regs = $this->buildDeviceRegisters($recipe);
+                $pSelectRes = $modbus->writeSingleRegister($tn, 204, $regs['pattern_number']);
                 if ($pSelectRes['success']) {
-                    $endStates = ['STOP' => 0, 'HOLD' => 1, 'NEXT' => 2, 'PRE' => 3];
-                    $endStateVal = $endStates[$recipe->pattern_end_state] ?? 0;
-                    $stepCount = count($recipe->steps);
-                    $configValues = [
-                        $recipe->time_unit === 'HH.MM' ? 1 : 0,
-                        $recipe->start_condition === 'SPV' ? 1 : 0,
-                        (int)($recipe->wait_width ?? 20),
-                        (int)($recipe->wait_time ?? 0),
-                        $pNum,
-                        (int)($recipe->repetitions ?? 0),
-                        $endStateVal,
-                        (int)($recipe->pid_group ?? 0),
-                        $stepCount,
-                    ];
-                    $modbus->writeMultipleRegisters($tn, 200, $configValues);
-
-                    $stepRegisters = array_fill(0, 40, 0);
-                    foreach ($recipe->steps as $idx => $step) {
-                        if ($idx >= 20) break;
-                        $sv = (float)($step->target_sv ?? 0);
-                        if ($sv > 300) {
-                            $sv = $sv / 10.0;
-                        }
-                        $svVal = (int)round($sv * 10);
-                        $stepRegisters[$idx * 2] = $svVal;
-                        $stepRegisters[($idx * 2) + 1] = (int)($step->duration ?? 0);
-                    }
-                    $modbus->writeMultipleRegisters($tn, 209, $stepRegisters);
+                    $modbus->writeMultipleRegisters($tn, 200, $regs['config']);
+                    $modbus->writeMultipleRegisters($tn, 209, $regs['steps']);
                 }
             } catch (\Throwable $e) {
                 \Illuminate\Support\Facades\Log::warning("Direct Modbus fallback failed for {$machineCode}: " . $e->getMessage());

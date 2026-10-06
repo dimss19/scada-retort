@@ -2,7 +2,7 @@ export interface TnController {
     id: number;
     name: string;
     slave_id: number;
-    model_type: 'TNS' | 'TNH' | 'TNL';
+    model_type: 'TN' | 'TNS' | 'TNH' | 'TNL';
     control_model: 'fixed' | 'program';
     serial_port: string | null;
     baudrate: number;

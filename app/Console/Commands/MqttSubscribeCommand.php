@@ -392,7 +392,7 @@ class MqttSubscribeCommand extends Command
             $controller = \App\Models\TnController::create([
                 'name' => "Autonics TN ({$machineCode})",
                 'slave_id' => 1,
-                'model_type' => 'TNL',
+                'model_type' => 'TN',
                 'control_model' => 'program',
                 'is_online' => true,
             ]);

@@ -2,8 +2,7 @@ import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link } from '@inertiajs/react';
 import { PageProps } from '@/types';
 import React, { useState } from 'react';
-import { Wrench, ArrowRight, Cable, Wifi } from 'lucide-react';
-import ControllerPinTestModal from '@/Components/Tn/ControllerPinTestModal';
+import { ArrowRight, Cable, Wifi } from 'lucide-react';
 
 interface TnControllerItem {
     id: number;
@@ -50,27 +49,10 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
         };
     }, []);
 
-    const [selectedModel, setSelectedModel] = useState<'TNH' | 'TNS' | 'TNL'>('TNH');
-
     const pageUi = (auth as any)?.ui || {};
-    const rs485Controller = controllers.find(c => c.model_type?.toUpperCase() === selectedModel) 
-        || controllers.find(c => c.id === pageUi.active_tn_id) 
-        || controllers[0] 
-        || {
-            id: 2,
-            name: `${selectedModel} Controller`,
-            model_type: selectedModel,
-            serial_port: 'COM5',
-            is_online: false,
-            slave_id: selectedModel === 'TNS' ? 1 : (selectedModel === 'TNH' ? 2 : 3),
-        };
-
-    const [selectedTestController, setSelectedTestController] = useState<{
-        id: number;
-        model: string;
-        serialPort: string | null;
-        isOnline: boolean;
-    } | null>(null);
+    const rs485Controller = controllers.find(c => c.id === pageUi.active_tn_id)
+        || controllers[0]
+        || null;
 
     return (
         <AuthenticatedLayout>
@@ -102,50 +84,21 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
                                         KOMUNIKASI SERIAL
                                     </span>
                                     <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-black uppercase tracking-wider border ${
-                                        rs485Controller.is_online
+                                        rs485Controller && rs485Controller.is_online
                                             ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
                                             : 'bg-rose-50 text-rose-700 border-rose-200'
                                     }`}>
-                                        <span className={`h-2 w-2 rounded-full ${rs485Controller.is_online ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`}></span>
-                                        {rs485Controller.is_online ? 'Online' : 'Offline'}
+                                        <span className={`h-2 w-2 rounded-full ${rs485Controller && rs485Controller.is_online ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'}`}></span>
+                                        {rs485Controller && rs485Controller.is_online ? 'Online' : 'Offline'}
                                     </span>
                                 </div>
 
                                 <h3 className="mt-4 text-2xl sm:text-3xl font-black tracking-tight text-slate-900 group-hover:text-blue-700 transition-colors">
-                                    USB RS-485 ({selectedModel})
+                                    USB RS-485{rs485Controller ? ` (${rs485Controller.name})` : ''}
                                 </h3>
                                 <p className="mt-2 text-sm leading-relaxed text-slate-600">
                                     Komunikasi serial kabel langsung via Modbus RTU ke digital temperature controller untuk monitoring dan kontrol sterilisasi retort presisi tinggi.
                                 </p>
-
-                                {/* Controller Model Selector Pills */}
-                                <div className="mt-4 flex items-center gap-2 p-1.5 bg-slate-100/90 rounded-2xl border border-slate-200">
-                                    {(['TNH', 'TNS', 'TNL'] as const).map((m) => (
-                                        <button
-                                            key={m}
-                                            type="button"
-                                            onClick={() => {
-                                                setSelectedModel(m);
-                                                localStorage.setItem('scada_active_mode', 'tn');
-                                                fetch('/system-mode', {
-                                                    method: 'POST',
-                                                    headers: {
-                                                        'Content-Type': 'application/json',
-                                                        'X-CSRF-TOKEN': (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content || '',
-                                                    },
-                                                    body: JSON.stringify({ mode: 'tn' }),
-                                                }).catch(() => {});
-                                            }}
-                                            className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-black transition-all ${
-                                                selectedModel === m
-                                                    ? 'bg-blue-600 text-white shadow-sm'
-                                                    : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-                                            }`}
-                                        >
-                                            {m} Controller
-                                        </button>
-                                    ))}
-                                </div>
 
                                 {/* Info Box Spesifikasi RS-485 */}
                                 <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50/70 p-5 space-y-3.5">
@@ -155,46 +108,33 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
                                     </div>
                                     <div className="flex items-center justify-between border-b border-slate-200/70 pb-3">
                                         <span className="text-xs font-semibold text-slate-500">Serial Port</span>
-                                        <span className="text-xs font-mono font-black text-slate-800">{rs485Controller.serial_port || 'COM Serial Port'}</span>
+                                        <span className="text-xs font-mono font-black text-slate-800">{rs485Controller?.serial_port || 'COM Serial Port'}</span>
                                     </div>
                                     <div className="flex items-center justify-between">
                                         <span className="text-xs font-semibold text-slate-500">Tipe Hardware</span>
-                                        <span className="text-xs font-bold text-emerald-700">Autonics {selectedModel} Industrial</span>
+                                        <span className="text-xs font-bold text-emerald-700">Autonics TN Industrial</span>
                                     </div>
                                 </div>
                             </div>
 
                             {/* Action Buttons */}
                             <div className="mt-7 space-y-2.5">
-                                <Link
-                                    href={route('tn.quick-start', selectedModel)}
-                                    method="post"
-                                    as="button"
-                                    onClick={() => {
-                                        localStorage.setItem('scada_active_mode', 'tn');
-                                    }}
-                                    className="w-full flex items-center justify-between rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-md hover:from-yellow-300 hover:to-amber-400 transition-all cursor-pointer"
-                                >
-                                    <span>Buka Monitoring {selectedModel}</span>
-                                    <ArrowRight size={18} className="transition-transform group-hover:translate-x-1" />
-                                </Link>
-
-                                <button
-                                    type="button"
-                                    onClick={(e) => {
-                                        e.preventDefault();
-                                        setSelectedTestController({
-                                            id: rs485Controller.id,
-                                            model: selectedModel,
-                                            serialPort: rs485Controller.serial_port,
-                                            isOnline: rs485Controller.is_online,
-                                        });
-                                    }}
-                                    className="w-full flex items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white hover:bg-blue-50/70 hover:border-blue-300 px-4 py-2.5 text-xs font-black text-slate-800 transition-all shadow-sm cursor-pointer"
-                                >
-                                    <Wrench size={14} className="text-blue-600" />
-                                    <span>Test Pin & Relay {selectedModel}</span>
-                                </button>
+                                {rs485Controller ? (
+                                    <Link
+                                        href={route('tn.monitor', rs485Controller.id)}
+                                        onClick={() => {
+                                            localStorage.setItem('scada_active_mode', 'tn');
+                                        }}
+                                        className="w-full flex items-center justify-between rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-md hover:from-yellow-300 hover:to-amber-400 transition-all cursor-pointer"
+                                    >
+                                        <span>Buka Monitoring {rs485Controller.name}</span>
+                                        <ArrowRight size={18} className="transition-transform group-hover:translate-x-1" />
+                                    </Link>
+                                ) : (
+                                    <p className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-5 py-3.5 text-xs font-bold text-slate-500 text-center">
+                                        Belum ada controller terdaftar.
+                                    </p>
+                                )}
                             </div>
                         </div>
                     </div>
@@ -265,17 +205,6 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
                     </div>
                 </div>
             </div>
-
-            {/* Modal Pin Test Interaktif */}
-            {selectedTestController && (
-                <ControllerPinTestModal
-                    controllerId={selectedTestController.id}
-                    model={selectedTestController.model}
-                    serialPort={selectedTestController.serialPort}
-                    isOnline={selectedTestController.isOnline}
-                    onClose={() => setSelectedTestController(null)}
-                />
-            )}
         </AuthenticatedLayout>
     );
 }

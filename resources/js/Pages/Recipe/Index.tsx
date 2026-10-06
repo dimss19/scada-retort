@@ -1,7 +1,14 @@
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, router, usePage } from '@inertiajs/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import axios from 'axios';
+import {
+    getSharedBrowserConnection,
+    subscribeSharedBrowserConnection,
+    modbusReadHoldingRegisters,
+    modbusWriteSingleRegister,
+    modbusWriteMultipleRegisters,
+} from '@/Components/Tn/webSerialModbus';
 
 export default function Index({ recipes = [], controllers = [] }: { recipes?: any[], controllers?: any[] }) {
     const activeTnId = (usePage().props as any).ui?.active_tn_id;
@@ -10,14 +17,59 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
     const [scanMessage, setScanMessage] = useState({ text: '', type: '' });
 
     const [applyingId, setApplyingId] = useState<number | null>(null);
+    const [usbConnected, setUsbConnected] = useState<boolean>(() => !!getSharedBrowserConnection());
+
+    useEffect(
+        () => subscribeSharedBrowserConnection(() => setUsbConnected(!!getSharedBrowserConnection())),
+        [],
+    );
+
+    const resolveTarget = () => {
+        const id = selectedController || activeTnId || (controllers.length > 0 ? controllers[0].id : '');
+        const ctrl = controllers.find((c: any) => String(c.id) === String(id));
+        const shared = getSharedBrowserConnection();
+        return {
+            id,
+            slave: (shared?.slave ?? (ctrl as any)?.slave_id ?? 2) as number,
+            shared,
+        };
+    };
 
     const handleApplyPattern = async (recipeId: number, recipeName: string) => {
-        const targetController = selectedController || activeTnId || (controllers.length > 0 ? controllers[0].id : '');
+        const target = resolveTarget();
+        const targetController = target.id;
         if (!confirm(`Kirim dan terapkan '${recipeName}' langsung ke memori TN Controller?`)) {
             return;
         }
 
         setApplyingId(recipeId);
+
+        // Jalur USB browser: tulis register langsung dari Chrome, tanpa lewat VPS.
+        if (target.shared) {
+            try {
+                setScanMessage({ text: `Menulis '${recipeName}' via USB browser... ambil payload.`, type: 'info' });
+                const pay = (await axios.get(route('tn.recipes.device-payload', recipeId))).data;
+                setScanMessage({ text: `Menulis PTN.${pay.pattern_number} via USB (pilih pattern)...`, type: 'info' });
+                await modbusWriteSingleRegister(target.shared.port, target.slave, 204, pay.pattern_number);
+                setScanMessage({ text: `Menulis konfigurasi pattern (200-208)...`, type: 'info' });
+                await modbusWriteMultipleRegisters(target.shared.port, target.slave, 200, pay.config);
+                setScanMessage({ text: `Menulis 20 step (209-248)...`, type: 'info' });
+                await modbusWriteMultipleRegisters(target.shared.port, target.slave, 209, pay.steps);
+                const done = await axios.post(
+                    route('tn.recipes.apply', { recipe: recipeId, tn: targetController || undefined }),
+                    {},
+                    { params: { browser_written: 1 } },
+                );
+                setScanMessage({ text: done.data.message || 'Pattern berhasil ditulis via USB browser!', type: 'success' });
+            } catch (error: any) {
+                const msg = error.response?.data?.error || error.message || 'Gagal menulis pattern via USB browser.';
+                setScanMessage({ text: msg, type: 'error' });
+            } finally {
+                setApplyingId(null);
+            }
+            return;
+        }
+
         setScanMessage({ text: `Menulis parameter '${recipeName}' ke TN Controller via Modbus...`, type: 'info' });
 
         try {
@@ -32,13 +84,53 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
     };
 
     const handleAutoScan = async () => {
-        const targetController = selectedController || activeTnId || (controllers.length > 0 ? controllers[0].id : '');
+        const target = resolveTarget();
+        const targetController = target.id;
         if (!targetController) {
             setScanMessage({ text: 'Tidak ada controller yang tersedia.', type: 'error' });
             return;
         }
 
         if (!confirm('PERINGATAN: Memindai semua pattern mengharuskan controller dalam mode STOP. Apakah Anda ingin melanjutkan?')) {
+            return;
+        }
+
+        // Jalur USB browser: baca semua pattern langsung dari Chrome.
+        if (target.shared) {
+            setIsScanning(true);
+            try {
+                const runState = await modbusReadHoldingRegisters(target.shared.port, target.slave, 0, 1);
+                if (runState[0] === 0) {
+                    setScanMessage({ text: 'Controller sedang RUNNING. Stop dulu sebelum scan pattern.', type: 'error' });
+                    return;
+                }
+                const cur = await modbusReadHoldingRegisters(target.shared.port, target.slave, 204, 1);
+                const originalPattern = cur[0] ?? 0;
+                let saved = 0;
+                for (let p = 0; p < 10; p++) {
+                    setScanMessage({ text: `Scan via USB: membaca pattern ${p}/9...`, type: 'info' });
+                    await modbusWriteSingleRegister(target.shared.port, target.slave, 204, p);
+                    const config = await modbusReadHoldingRegisters(target.shared.port, target.slave, 200, 9);
+                    const steps = await modbusReadHoldingRegisters(target.shared.port, target.slave, 209, 40);
+                    if ((config[8] ?? 0) > 0) {
+                        await axios.post(route('tn.recipes.scan-save'), {
+                            tn_id: targetController,
+                            pattern_number: p,
+                            config,
+                            steps,
+                        });
+                        saved++;
+                    }
+                }
+                await modbusWriteSingleRegister(target.shared.port, target.slave, 204, originalPattern);
+                setScanMessage({ text: `Scan USB selesai: ${saved} pattern tersimpan.`, type: 'success' });
+                router.reload();
+            } catch (error: any) {
+                const msg = error.response?.data?.message || error.response?.data?.error || error.message || 'Gagal memindai pattern via USB.';
+                setScanMessage({ text: msg, type: 'error' });
+            } finally {
+                setIsScanning(false);
+            }
             return;
         }
 
@@ -99,6 +191,11 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
             <Head title="Manajemen Pattern" />
 
             <div className="py-8 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+                <div className={`mb-6 rounded-2xl p-4 text-xs font-extrabold border ${usbConnected ? 'bg-emerald-50 text-emerald-900 border-emerald-300' : 'bg-slate-100 text-slate-600 border-slate-200'}`}>
+                    {usbConnected
+                        ? 'USB terhubung — tulis & scan pattern langsung via browser (tanpa lewat VPS).'
+                        : 'USB belum terhubung — tulis & scan akan lewat server. Untuk USB laptop, hubungkan dulu di halaman Monitoring.'}
+                </div>
                 {scanMessage.text && (
                     <div className={`mb-6 rounded-2xl p-4 text-xs font-extrabold border ${
                         scanMessage.type === 'error' ? 'bg-rose-100 text-rose-900 border-rose-300' :

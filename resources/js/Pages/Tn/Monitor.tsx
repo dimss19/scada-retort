@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { router } from '@inertiajs/react';
-import axios from 'axios';
 import { PageProps, ScadaCanvas as ScadaCanvasType, ScadaMapping } from '@/types';
 import { TnController } from '@/types/tn';
 import RetortMonitorShell from '@/Components/Tn/RetortMonitorShell';
-import UsbPortModal from '@/Components/Tn/UsbPortModal';
-import { webSerialDriver, WebSerialModbusDriver } from '@/Services/WebSerialModbus';
 import {
     buildRetortEvents,
     buildRetortTelemetry,
     formatControllerTime,
 } from './retortTelemetry';
+import {
+    getSharedBrowserConnection,
+    setRunStopViaBrowser,
+    modbusWriteSingleCoil,
+} from '@/Components/Tn/webSerialModbus';
 
 interface Props extends PageProps {
     controller: TnController & {
@@ -65,80 +67,51 @@ export default function Monitor({ controller, latestReading: initialReading }: P
         controller.is_online || isFreshTimestamp(getReadingTimestamp(initialReading)),
     ));
     const [commandPending, setCommandPending] = useState<'run' | 'stop' | 'reset' | null>(null);
-    const [currentSerialPort, setCurrentSerialPort] = useState<string>(controller.serial_port || 'AUTO');
-    const [isScanningPort, setIsScanningPort] = useState<boolean>(false);
-    const [scanStatus, setScanStatus] = useState<{
-        loading: boolean;
-        success?: boolean;
-        message?: string;
-        available_ports?: string[];
-    } | null>(null);
-    const [showPortModal, setShowPortModal] = useState<boolean>(false);
-
-    // Web Serial (Laptop Browser Native Connection)
-    const [isWebSerialConnected, setIsWebSerialConnected] = useState<boolean>(() => webSerialDriver.isConnected());
-    const [webSerialPortLabel, setWebSerialPortLabel] = useState<string | null>(() => webSerialDriver.isConnected() ? 'USB Serial Laptop' : null);
-
-    const isMountedRef = useRef<boolean>(true);
+    const [processId, setProcessId] = useState<number | null>(null);
+    const [processStart, setProcessStart] = useState<string | null>(null);
     const lastReadingTimestampRef = useRef<any>(getReadingTimestamp(initialReading));
     const lastSeenAtRef = useRef<number | false>(timestampToMs(getReadingTimestamp(initialReading)));
-    const loadReadingsRef = useRef<((replaceLatest?: boolean) => Promise<void>) | null>(null);
-
-    const applyReading = React.useCallback((newReading: any, appendHistory = true) => {
-        if (!isMountedRef.current || !newReading) return;
-
-        const timestamp = getReadingTimestamp(newReading);
-        const timestampMs = timestampToMs(timestamp);
-        lastSeenAtRef.current = timestampMs !== false ? timestampMs : Date.now();
-        setIsLiveOnline(timestampMs === false || Date.now() - (timestampMs || Date.now()) <= staleAfterMs);
-        lastReadingTimestampRef.current = timestamp;
-        setReading(newReading);
-
-        if (appendHistory) {
-            setHistory((previous) => {
-                const next = [...previous, newReading];
-                return next.length > 1800 ? next.slice(next.length - 1800) : next;
-            });
-        }
-    }, [staleAfterMs]);
+    const processIdRef = useRef<number | null>(null);
+    const processStartRef = useRef<string | null>(null);
 
     useEffect(() => {
-        isMountedRef.current = true;
+        let isMounted = true;
         lastReadingTimestampRef.current = getReadingTimestamp(initialReading);
         lastSeenAtRef.current = timestampToMs(getReadingTimestamp(initialReading));
 
-        const loadReadings = async (replaceLatest = false) => {
-            if (webSerialDriver.isConnected()) return;
+        const applyReading = (newReading: any, appendHistory = true) => {
+            if (!isMounted || !newReading) return;
 
+            const timestamp = getReadingTimestamp(newReading);
+            const timestampMs = timestampToMs(timestamp);
+            lastSeenAtRef.current = timestampMs !== false ? timestampMs : Date.now();
+            setIsLiveOnline(timestampMs === false || Date.now() - (timestampMs || Date.now()) <= staleAfterMs);
+            lastReadingTimestampRef.current = timestamp;
+            setReading(newReading);
+
+            if (appendHistory) {
+                setHistory((previous) => {
+                    const next = [...previous, newReading];
+                    return next.length > 1800 ? next.slice(next.length - 1800) : next;
+                });
+            }
+        };
+
+        const loadReadings = async (replaceLatest = false, since?: string | null) => {
             try {
-                const response = await fetch(route('tn.readings', controller.id), {
+                let url = route('tn.readings', controller.id) as string;
+                const activeSince = since ?? processStartRef.current;
+                if (activeSince) url += `?since=${encodeURIComponent(activeSince)}`;
+                const response = await fetch(url, {
                     headers: { Accept: 'application/json' },
                 });
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
                 const data = await response.json();
-                if (!isMountedRef.current || webSerialDriver.isConnected()) return;
+                if (!isMounted || !Array.isArray(data)) return;
 
-                let readingsList: any[] = [];
-                if (Array.isArray(data)) {
-                    readingsList = data;
-                } else if (data && typeof data === 'object') {
-                    readingsList = Array.isArray(data.readings) ? data.readings : [];
-                    if (data.serial_port) {
-                        setCurrentSerialPort(data.serial_port);
-                    }
-                    if (typeof data.is_online === 'boolean') {
-                        setIsLiveOnline(data.is_online);
-                    }
-                    if (typeof data.unverified_count === 'number') {
-                        window.dispatchEvent(new CustomEvent('unverified-count-update', { detail: data.unverified_count }));
-                    }
-                }
-
-                if (readingsList.length === 0 && !Array.isArray(data)) return;
-
-                setHistory(readingsList);
-                const latest = readingsList[readingsList.length - 1];
+                setHistory(data);
+                const latest = data[data.length - 1];
 
                 if (latest) {
                     const timestamp = getReadingTimestamp(latest);
@@ -149,17 +122,46 @@ export default function Monitor({ controller, latestReading: initialReading }: P
                     setReading(latest);
                 }
             } catch {
-                if (isMountedRef.current && !webSerialDriver.isConnected()) setIsLiveOnline(false);
+                if (isMounted) setIsLiveOnline(false);
             }
         };
 
-        loadReadingsRef.current = loadReadings;
-        loadReadings(true);
+        // Deteksi proses baru: kalau ada history aktif yg id-nya beda,
+        // reset tampilan (grafik + log) agar hanya berisi proses berjalan.
+        const checkProcess = async () => {
+            try {
+                const response = await fetch(route('tn.active-history', controller.id), {
+                    headers: { Accept: 'application/json' },
+                });
+                if (!response.ok || !isMounted) return;
+                const data = await response.json();
+                const active = data?.active ?? null;
+                if (active && active.id !== processIdRef.current) {
+                    processIdRef.current = active.id;
+                    processStartRef.current = active.start_time;
+                    setProcessId(active.id);
+                    setProcessStart(active.start_time);
+                    setHistory([]);
+                    await loadReadings(true, active.start_time);
+                } else if (!active && processIdRef.current !== null) {
+                    // Proses selesai: biarkan data terakhir tampil (beku).
+                    processIdRef.current = null;
+                    processStartRef.current = null;
+                    setProcessId(null);
+                    setProcessStart(null);
+                }
+            } catch {
+                // abaikan — cek lagi di interval berikutnya
+            }
+        };
+
+        checkProcess().finally(() => {
+            if (isMounted && !processStartRef.current) loadReadings(true);
+        });
 
         const echo = (window as any).Echo;
         const channel = echo?.channel(`tn.${controller.id}`);
         channel?.listen('.tn.data', (event: any) => {
-            if (webSerialDriver.isConnected()) return;
             applyReading({
                 pv: event.pv,
                 sv: event.sv,
@@ -182,100 +184,27 @@ export default function Monitor({ controller, latestReading: initialReading }: P
         });
 
         const refreshIntervalId = window.setInterval(() => {
-            if (!webSerialDriver.isConnected()) {
-                loadReadings();
-            }
+            loadReadings();
         }, pollIntervalMs);
 
+        const processIntervalId = window.setInterval(() => {
+            checkProcess();
+        }, 3000);
+
         const staleIntervalId = window.setInterval(() => {
-            if (!isMountedRef.current) return;
-            if (webSerialDriver.isConnected()) {
-                setIsLiveOnline(true);
-                return;
-            }
+            if (!isMounted) return;
             const lastSeenAt = lastSeenAtRef.current;
             setIsLiveOnline(lastSeenAt !== false && Date.now() - lastSeenAt <= staleAfterMs);
         }, 1000);
 
         return () => {
-            isMountedRef.current = false;
-            loadReadingsRef.current = null;
+            isMounted = false;
             window.clearInterval(refreshIntervalId);
+            window.clearInterval(processIntervalId);
             window.clearInterval(staleIntervalId);
             channel?.stopListening('.tn.data');
         };
-    }, [controller.id, controller.polling_interval, initialReading, applyReading]);
-
-    // Listen to real-time data directly from Laptop's USB RS-485 via Web Serial
-    useEffect(() => {
-        let lastIngestTime = 0;
-
-        webSerialDriver.onReading = (decoded) => {
-            applyReading({
-                pv: decoded.pv,
-                sv: decoded.sv,
-                heating_mv: decoded.heating_mv,
-                cooling_mv: decoded.cooling_mv,
-                run_status: decoded.run_status,
-                auto_manual: decoded.auto_manual,
-                at_running: false,
-                out1_active: decoded.heating_mv > 0,
-                out2_active: decoded.cooling_mv > 0,
-                alarms: [],
-                alarm_bits: decoded.alarm_status,
-                pattern_current: decoded.pattern_current,
-                step_current: decoded.step_current,
-                process_time: decoded.process_time,
-                rest_time: decoded.rest_time,
-                created_at: decoded.timestamp,
-                decimal_point: decoded.decimal_point,
-            });
-            setIsLiveOnline(true);
-            lastSeenAtRef.current = Date.now();
-
-            // Synchronize telemetry with VPS database every 3s
-            const now = Date.now();
-            if (now - lastIngestTime >= 3000) {
-                lastIngestTime = now;
-                axios.post(route('tn.ingest-reading', controller.id), {
-                    pv: decoded.pv,
-                    decimal_point: decoded.decimal_point,
-                    sv: decoded.sv,
-                    heating_mv: decoded.heating_mv,
-                    cooling_mv: decoded.cooling_mv,
-                    run_status: decoded.run_status,
-                    auto_manual: decoded.auto_manual,
-                    pattern_current: decoded.pattern_current,
-                    step_current: decoded.step_current,
-                    process_time: decoded.process_time,
-                    rest_time: decoded.rest_time,
-                    raw_registers: decoded.raw_registers,
-                }).catch(() => {});
-            }
-        };
-
-        webSerialDriver.onStatusChange = (status) => {
-            if (status === 'disconnected') {
-                setIsWebSerialConnected(false);
-                setWebSerialPortLabel(null);
-            } else if (status === 'connected') {
-                setIsWebSerialConnected(true);
-                setWebSerialPortLabel('USB Serial Laptop');
-            }
-        };
-
-        webSerialDriver.onError = (errMsg) => {
-            console.warn('Web Serial modbus warning:', errMsg);
-            setScanStatus((prev) => {
-                if (prev?.loading) return prev;
-                return {
-                    loading: false,
-                    success: false,
-                    message: errMsg,
-                };
-            });
-        };
-    }, [controller.id, applyReading]);
+    }, [controller.id, controller.polling_interval, initialReading]);
 
     const isOnline = isLiveOnline;
     const telemetry = useMemo(() => buildRetortTelemetry(reading, isOnline), [isOnline, reading]);
@@ -314,24 +243,31 @@ export default function Monitor({ controller, latestReading: initialReading }: P
         target_temperature: telemetry.targetTemperature,
     } : undefined;
 
-    const sendCommand = async (kind: 'run' | 'stop' | 'reset') => {
-        if (commandPending || !isOnline) return;
-        setCommandPending(kind);
-
-        // If connected directly via laptop's Web Serial, send Modbus command directly
-        if (isWebSerialConnected) {
-            try {
-                const slaveId = controller.slave_id || 1;
-                if (kind === 'run') {
-                    // Autonics TN coil 0: 0 for RUN, 1 for STOP
-                    await webSerialDriver.writeSingleCoil(slaveId, 0, false);
-                } else if (kind === 'stop') {
-                    await webSerialDriver.writeSingleCoil(slaveId, 0, true);
+    const sendCommand = (kind: 'run' | 'stop' | 'reset') => {
+        if (commandPending) return;
+        // Jika USB sudah terhubung langsung via Chrome (dipilih di bar atas /
+        // modal pin-test), kirim perintah via Web Serial — tidak lewat VPS.
+        const shared = getSharedBrowserConnection();
+        if (shared && (kind === 'run' || kind === 'stop' || kind === 'reset')) {
+            setCommandPending(kind);
+            (async () => {
+                try {
+                    const slave = (controller as any).slave_id ?? shared.slave;
+                    if (kind === 'reset') {
+                        await modbusWriteSingleCoil(shared.port, slave, 2, true);
+                    } else {
+                        await setRunStopViaBrowser(shared.port, slave, kind === 'run');
+                    }
+                } catch (e: any) {
+                    alert(`Gagal kirim perintah via USB: ${e?.message || e}`);
+                } finally {
+                    setCommandPending(null);
                 }
-            } catch (err: any) {
-                console.error('Gagal mengirim perintah via Web Serial:', err);
-            }
+            })();
+            return;
         }
+        if (!isOnline) return;
+        setCommandPending(kind);
 
         const routeName = kind === 'reset' ? 'tn.cmd.alarmreset' : 'tn.cmd.runstop';
         const payload = kind === 'reset' ? {} : { run: kind === 'run' };
@@ -342,137 +278,28 @@ export default function Monitor({ controller, latestReading: initialReading }: P
         });
     };
 
-    /**
-     * Triggers Google Chrome native serial device picker dialog on the laptop
-     * This opens the exact dialog shown in the user's reference image
-     */
-    const handleScanLaptopPort = async () => {
-        if (!WebSerialModbusDriver.isSupported()) {
-            setScanStatus({
-                loading: false,
-                success: false,
-                message: 'Browser Anda tidak mendukung Web Serial API. Gunakan Google Chrome atau Microsoft Edge di laptop Anda.',
-            });
-            return;
-        }
-
-        setIsScanningPort(true);
-        setScanStatus({
-            loading: true,
-            message: 'Silakan pilih port USB serial laptop Anda di jendela browser pop-up...',
-        });
-
-        try {
-            // Connect using standard 9600 baud, 8-N-1 (matching previous working configuration)
-            await webSerialDriver.connect(undefined, {
-                baudRate: 9600,
-                stopBits: 1,
-                parity: 'none',
-            });
-
-            setIsWebSerialConnected(true);
-            setWebSerialPortLabel('USB Serial Laptop');
-            setCurrentSerialPort('USB Serial (Laptop)');
-            setIsLiveOnline(true);
-            lastSeenAtRef.current = Date.now();
-
-            setScanStatus({
-                loading: false,
-                success: true,
-                message: 'Port USB Serial Laptop terhubung! Membaca data Modbus controller...',
-            });
-
-            // Start polling Slave ID 1 every 1 second
-            webSerialDriver.startPolling(1, 1000);
-
-            setTimeout(() => {
-                setScanStatus((prev) => (prev?.success ? null : prev));
-            }, 6000);
-        } catch (err: any) {
-            console.error('Web Serial connect error:', err);
-            if (err?.name === 'NotFoundError' || err?.message?.includes('No port selected') || err?.message?.includes('cancel')) {
-                setScanStatus({
-                    loading: false,
-                    success: false,
-                    message: 'Pemilihan port USB serial laptop dibatalkan.',
-                });
-            } else {
-                setScanStatus({
-                    loading: false,
-                    success: false,
-                    message: 'Gagal menghubungkan ke port USB serial laptop: ' + (err?.message || 'Error tidak diketahui'),
-                });
-            }
-        } finally {
-            setIsScanningPort(false);
-        }
-    };
-
-    const handleDisconnectLaptopPort = async () => {
-        await webSerialDriver.disconnect();
-        setIsWebSerialConnected(false);
-        setWebSerialPortLabel(null);
-        setCurrentSerialPort(controller.serial_port || 'AUTO');
-        setScanStatus({
-            loading: false,
-            success: true,
-            message: 'Koneksi USB Serial Laptop telah diputuskan.',
-        });
-        setTimeout(() => setScanStatus(null), 3000);
-    };
-
     const lastUpdate = telemetry.timestamp
         ? new Date(telemetry.timestamp).toLocaleString('id-ID')
         : 'Belum ada data';
 
     return (
-        <>
-            <RetortMonitorShell
-                controller={controller}
-                telemetry={telemetry}
-                events={recentEvents}
-                history={normalizedHistory}
-                mappings={controller.scada_mappings ?? []}
-                canvas={controller.scada_canvas}
-                sensorData={sensorData}
-                isOnline={isOnline}
-                serialPort={currentSerialPort}
-                commandPending={commandPending}
-                lastUpdate={lastUpdate}
-                activeTab={activeTab}
-                onTabChange={handleTabChange}
-                onRun={() => sendCommand('run')}
-                onStop={() => sendCommand('stop')}
-                onResetAlarm={() => sendCommand('reset')}
-                isScanningPort={isScanningPort}
-                scanStatus={scanStatus}
-                onScanPort={handleScanLaptopPort}
-                onOpenPortModal={() => setShowPortModal(true)}
-                onCloseScanStatus={() => setScanStatus(null)}
-                isWebSerialConnected={isWebSerialConnected}
-                webSerialPortLabel={webSerialPortLabel}
-                onDisconnectWebSerial={handleDisconnectLaptopPort}
-            />
-
-            {showPortModal && (
-                <UsbPortModal
-                    controllerId={controller.id}
-                    activePort={currentSerialPort}
-                    isOnline={isOnline}
-                    isWebSerialConnected={isWebSerialConnected}
-                    webSerialPortLabel={webSerialPortLabel}
-                    onConnectWebSerial={handleScanLaptopPort}
-                    onDisconnectWebSerial={handleDisconnectLaptopPort}
-                    onPortChanged={(newPort) => {
-                        setCurrentSerialPort(newPort);
-                        loadReadingsRef.current?.(true);
-                    }}
-                    onClose={() => {
-                        setShowPortModal(false);
-                        loadReadingsRef.current?.(true);
-                    }}
-                />
-            )}
-        </>
+        <RetortMonitorShell
+            controller={controller}
+            telemetry={telemetry}
+            events={recentEvents}
+            history={normalizedHistory}
+            mappings={controller.scada_mappings ?? []}
+            canvas={controller.scada_canvas}
+            sensorData={sensorData}
+            isOnline={isOnline}
+            commandPending={commandPending}
+            lastUpdate={lastUpdate}
+            activeTab={activeTab}
+            processInfo={processId !== null ? { id: processId, start: processStart } : null}
+            onTabChange={handleTabChange}
+            onRun={() => sendCommand('run')}
+            onStop={() => sendCommand('stop')}
+            onResetAlarm={() => sendCommand('reset')}
+        />
     );
 }

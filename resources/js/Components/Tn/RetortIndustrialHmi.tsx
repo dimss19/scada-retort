@@ -12,8 +12,8 @@ interface Props {
 }
 
 export default function RetortIndustrialHmi({
-    controllerName = 'Retort TNH',
-    controllerModel = 'TNH',
+    controllerName = 'Retort TN',
+    controllerModel = 'TN',
     sensorData,
     telemetry,
     isOnline = true,
@@ -22,9 +22,9 @@ export default function RetortIndustrialHmi({
     const isRunning = Boolean(telemetry?.running || (sensorData && sensorData.run_status === false));
 
     // Determine model capabilities (TNS = 2 Alarms, TNH = 4 Alarms, TNL = 6 Alarms)
-    const model = (controllerModel || 'TNH').toUpperCase();
+    const model = (controllerModel || 'TN').toUpperCase();
     const maxAlarms = model.includes('TNS') ? 2 : (model.includes('TNL') ? 6 : 4);
-    const modelBadge = model.includes('TNS') ? 'TNS' : (model.includes('TNL') ? 'TNL' : 'TNH');
+    const modelBadge = 'TN';
 
     // Proper Engineering Value calculations with decimal point normalization
     const formatValue = (tempVal: number | null | undefined, rawVal: number | null | undefined, decPoint: number = 1): string => {

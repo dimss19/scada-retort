@@ -12,52 +12,9 @@ class TnControllerController extends Controller
     public function index()
     {
         request()->session()->put('active_mode', 'tn');
-        return Inertia::render('Tn/Index');
-    }
-
-    public function quickStart(string $model)
-    {
-        $model = strtoupper($model);
-        abort_unless(in_array($model, ['TNS', 'TNH', 'TNL'], true), 404);
-
-        $controller = TnController::query()
-            ->where('model_type', $model)
-            ->orderBy('id')
-            ->first();
-
-        if (!$controller) {
-            $machine = \App\Models\Machine::firstOrCreate(
-                ['machine_code' => "RT-{$model}"],
-                ['machine_name' => "Retort {$model}", 'description' => "Production retort machine ({$model})", 'location' => 'Production Area', 'status' => 'Active']
-            );
-
-            $slaveId = $model === 'TNS' ? 1 : ($model === 'TNH' ? 2 : 3);
-            $controller = TnController::create([
-                'machine_id' => $machine->id,
-                'name' => "{$model} Controller",
-                'model_type' => $model,
-                'slave_id' => $slaveId,
-                'control_model' => 'program',
-                'serial_port' => config('tn.serial_port', 'COM3'),
-                'baudrate' => config('tn.baudrate', 9600),
-                'parity' => config('tn.parity', 'N'),
-                'stopbits' => config('tn.stopbits', 2),
-                'communication' => 'RS485',
-                'is_online' => true,
-            ]);
-        }
-
-        if (empty($controller->serial_port)) {
-            $controller->update(['serial_port' => config('tn.serial_port', 'COM3')]);
-        }
-
-        request()->session()->put([
-            'active_mode' => 'tn',
-            'active_tn_id' => $controller->id,
-            'active_tn_model' => $controller->model_type,
+        return Inertia::render('Tn/Index', [
+            'controllers' => TnController::orderBy('id')->get(['id', 'name', 'slave_id', 'serial_port', 'is_online']),
         ]);
-
-        return redirect()->route('tn.monitor', $controller->id);
     }
 
     public function show(TnController $tn)

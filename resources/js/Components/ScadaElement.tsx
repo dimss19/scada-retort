@@ -170,7 +170,7 @@ function DisplayElement({ mapping, sensorData, controllerModel }: { mapping: Sca
     );
 }
 
-function ControllerDisplayElement({ mapping, sensorData, controllerModel = 'TNS' }: { mapping: ScadaMapping; sensorData?: SensorData; controllerModel?: string }) {
+function ControllerDisplayElement({ mapping, sensorData, controllerModel = 'TN' }: { mapping: ScadaMapping; sensorData?: SensorData; controllerModel?: string }) {
     const pv = getSensorValue(mapping, sensorData);
     const sv = getSensorValue({ ...mapping, data_source: 'sv' }, sensorData);
     const heating = getSensorValue({ ...mapping, data_source: 'heating_mv' }, sensorData);

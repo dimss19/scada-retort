@@ -8,7 +8,7 @@ interface Props {
     serialPort?: string | null;
 }
 
-export default function TnFaceplateDisplay({ telemetry, modelType = 'TNH-P', isOnline, serialPort }: Props) {
+export default function TnFaceplateDisplay({ telemetry, modelType = 'TN', isOnline, serialPort }: Props) {
     const [blinkToggle, setBlinkToggle] = useState(false);
 
     useEffect(() => {
