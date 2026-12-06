@@ -108,7 +108,7 @@ class PollTnControllers extends Command
                             'out1_active' => $statusFlags['out1_active'],
                             'out2_active' => $statusFlags['out2_active'],
                             'at_running' => $statusFlags['at_running'],
-                            'alarm_bits' => $data[11],
+                            'alarm_bits' => ((int) ($data[11] ?? 0)) | ((((int) ($data[7] ?? 0)) >> 10) & 0x3f),
                             'event_bits' => $data[10],
                             'ct1_current' => $data[12],
                             'ct2_current' => $data[13],

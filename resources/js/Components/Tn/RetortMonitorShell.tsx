@@ -1,9 +1,9 @@
 import React from 'react';
-import { Head, Link } from '@inertiajs/react';
+import { Head } from '@inertiajs/react';
 import { AlertTriangle } from 'lucide-react';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
-import { ScadaCanvas, ScadaMapping, SensorData } from '@/types';
-import { RetortEvent, RetortTelemetry } from '@/Pages/Tn/retortTelemetry';
+import { SensorData } from '@/types';
+import { RetortTelemetry } from '@/Pages/Tn/retortTelemetry';
 import TnNormalMonitor from './TnNormalMonitor';
 import BrowserConnectionBar from './BrowserConnectionBar';
 import RetortIndustrialHmi from './RetortIndustrialHmi';
@@ -11,23 +11,13 @@ import RetortIndustrialHmi from './RetortIndustrialHmi';
 interface Props {
     controller: any;
     telemetry: RetortTelemetry;
-    events: RetortEvent[];
     history: any[];
-    mappings: ScadaMapping[];
-    canvas?: ScadaCanvas | null;
     sensorData?: SensorData;
     isOnline: boolean;
-    commandPending: 'run' | 'stop' | 'reset' | null;
     lastUpdate: string;
     activeTab: 'monitor' | 'scada';
     processInfo?: { id: number; start: string | null } | null;
     onTabChange: (tab: 'monitor' | 'scada') => void;
-    onRun: () => void;
-    onStop: () => void;
-    onResetAlarm: () => void;
-    onSetSv?: (sv: number) => void;
-    onAutoTune?: () => void;
-    onSetMode?: (manual: boolean) => void;
 }
 
 export default function RetortMonitorShell(props: Props) {
@@ -78,7 +68,7 @@ export default function RetortMonitorShell(props: Props) {
                                         : 'bg-white text-slate-700 border border-slate-200 hover:bg-blue-50 hover:text-blue-800'
                                 }`}
                             >
-                                Monitoring Dashboard
+                                Monitoring
                             </button>
                             <button
                                 type="button"
@@ -116,12 +106,6 @@ export default function RetortMonitorShell(props: Props) {
                                     <p className="text-xs font-semibold text-blue-300 mt-0.5">Monitoring real-time {controllerName}.</p>
                                 </div>
                                 <div className="flex items-center gap-3">
-                                    <Link
-                                        href={route('tn.scada.edit', controller.id)}
-                                        className="rounded-xl border border-blue-500/40 bg-blue-900/40 hover:bg-blue-800/60 px-3.5 py-1.5 text-xs font-black text-blue-200 transition-colors"
-                                    >
-                                        SCADA Editor
-                                    </Link>
                                     <span className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-black tracking-wider ${isOnline ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-[0_0_10px_rgba(16,185,129,0.3)]' : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'}`}>
                                         <span className={`h-2 w-2 rounded-full ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`}></span>
                                         {isOnline ? 'REALTIME LIVE' : 'OFFLINE'}

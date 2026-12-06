@@ -437,12 +437,6 @@ export default function EspMonitor({
         <AuthenticatedLayout
             navContent={
                 <div className="flex items-center gap-2">
-                    <Link
-                        href={route('dashboard')}
-                        className="shrink-0 rounded-xl px-4 py-2 text-sm font-extrabold text-slate-200 hover:bg-blue-900/50 hover:text-white transition-all duration-200"
-                    >
-                        Dashboard
-                    </Link>
                     <button
                         type="button"
                         onClick={() => handleSwitchTab('monitor')}
@@ -501,15 +495,6 @@ export default function EspMonitor({
                             <span className="text-slate-300">•</span>
                             <span>Update: <strong className="text-slate-700">{formattedUpdateTime}</strong></span>
                         </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2.5">
-                        <Link
-                            href={route('dashboard')}
-                            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-black text-slate-700 hover:bg-slate-50 transition-all shadow-sm"
-                        >
-                            Dashboard
-                        </Link>
                     </div>
                 </div>
             }

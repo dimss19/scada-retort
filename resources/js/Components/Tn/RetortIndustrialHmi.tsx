@@ -21,9 +21,9 @@ export default function RetortIndustrialHmi({
     // Live Process Values
     const isRunning = Boolean(telemetry?.running || (sensorData && sensorData.run_status === false));
 
-    // Determine model capabilities (TNS = 2 Alarms, TNH = 4 Alarms, TNL = 6 Alarms)
+    // Determine alarm lamp count (TNS = 2 Alarms, TNH = 4 Alarms, default TN / TNL = 6 Alarms per datasheet)
     const model = (controllerModel || 'TN').toUpperCase();
-    const maxAlarms = model.includes('TNS') ? 2 : (model.includes('TNL') ? 6 : 4);
+    const maxAlarms = model.includes('TNS') ? 2 : (model.includes('TNH') ? 4 : 6);
     const modelBadge = 'TN Autonics';
 
     // Proper Engineering Value calculations with decimal point & sensor fault guards
@@ -43,7 +43,7 @@ export default function RetortIndustrialHmi({
     };
 
     const pv = telemetry?.sensorFault
-        ? 'ERR'
+        ? (sensorData?.pv === 31000 ? 'OPEN' : sensorData?.pv === 30000 ? 'HHHH' : sensorData?.pv === -30000 ? 'LLLL' : 'ERR')
         : formatValue(telemetry?.actualTemperature, sensorData?.pv, sensorData?.decimal_point ?? 0);
     const sv = formatValue(telemetry?.targetTemperature, sensorData?.sv, sensorData?.decimal_point ?? 0);
 
@@ -70,16 +70,21 @@ export default function RetortIndustrialHmi({
 
     const restTimeDisplay = formatControllerTime(restTime);
 
-    // Alarm triggers (support both telemetry.activeAlarms and sensorData flags)
+    // Alarm triggers sesuai datasheet (03_Discrete_Input.md & 04_Input_Register.md):
+    // Prioritaskan sensorData.alarm_bits (bit 0..5 = AL1..AL6) agar tidak tertutupi objek alarms lama.
     const isAlActive = (index: number) => {
+        if (!isOnline) return false;
+        const bit = 1 << (index - 1);
+        if (typeof sensorData?.alarm_bits === 'number' && Number.isFinite(sensorData.alarm_bits)) {
+            return (sensorData.alarm_bits & bit) !== 0;
+        }
         const alId = `AL${index}`;
         const alLabel = `ALARM ${index}`;
         const alKey = `al${index}`;
         return Boolean(
             telemetry?.activeAlarms?.includes(alId) ||
             telemetry?.activeAlarms?.includes(alLabel) ||
-            (sensorData?.alarms && (sensorData.alarms as Record<string, boolean>)[alKey]) ||
-            (typeof sensorData?.alarm_bits === 'number' && (sensorData.alarm_bits & (1 << (index - 1))) !== 0)
+            (sensorData?.alarms && (sensorData.alarms as Record<string, boolean>)[alKey])
         );
     };
 
@@ -154,7 +159,7 @@ export default function RetortIndustrialHmi({
                 <div className="flex items-center gap-3">
                     <div className="h-3 w-3 rounded-full bg-blue-500 animate-ping" />
                     <span className="text-sm font-black tracking-wide text-slate-200 uppercase">
-                        {controllerName} &bull; <span className="text-blue-400 font-mono">{controllerModel}</span>
+                        {controllerName}
                     </span>
                 </div>
 

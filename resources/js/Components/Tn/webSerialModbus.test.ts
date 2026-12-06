@@ -3,6 +3,7 @@ import {
     DEFAULT_BAUD,
     connectAndEnsureMaxBaud,
     crc16Modbus,
+    decodeTnAlarmBits,
     ensurePortOpen,
     selectMatchingUsbPorts,
     startBrowserLogging,
@@ -263,5 +264,14 @@ describe('webSerialModbus default 9600 bps, 10 Hz read & record-only 1 Hz log', 
         stop();
 
         expect(lostReason).toContain('device has been lost');
+    });
+
+    it('decodes AL1..AL6 from both 301008 bits 10..15 and 301012 bits 0..5 per datasheet', () => {
+        // 301008 bit 10 = AL1, bit 12 = AL3; 301012 bit 5 = AL6
+        const combined = decodeTnAlarmBits((1 << 10) | (1 << 12), 1 << 5);
+        expect(combined & (1 << 0)).toBeTruthy(); // AL1
+        expect(combined & (1 << 1)).toBeFalsy();  // AL2
+        expect(combined & (1 << 2)).toBeTruthy(); // AL3
+        expect(combined & (1 << 5)).toBeTruthy(); // AL6
     });
 });

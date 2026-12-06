@@ -22,7 +22,7 @@ class TnMonitorController extends Controller
 
         $latestReading = $tn->readings()->latest()->first();
 
-        $tn->load(['machine', 'scadaCanvas', 'scadaMappings' => fn ($q) => $q->orderBy('z_index')->orderBy('id')]);
+        $tn->load(['machine']);
 
         return Inertia::render('Tn/Monitor', [
             'controller' => $tn,

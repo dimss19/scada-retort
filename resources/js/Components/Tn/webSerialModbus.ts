@@ -18,14 +18,8 @@ export interface SerialSettings {
 }
 
 export const DEFAULT_BAUD = 9600;
-export const LEGACY_DEFAULT_BAUD = 9600;
 /** Baudrate cadangan TN Autonics (14_Communication.md) jika unit tidak di default 9600 bps. */
 const FALLBACK_SCAN_BAUDRATES = [115200, 38400, 57600, 19200];
-/** Holding register komunikasi TN Autonics (14_Communication.md: 400603 & 400606). */
-export const REG_COMM_BAUDRATE = 602; // 400603 (0x025A): 0=9600, 1=19200, 2=38400, 3=57600, 4=115200
-export const REG_COMM_RWT = 605; // 400606 (0x025D): Response Waiting Time 5..99 ms
-export const TN_BAUD_CODE_115200 = 4;
-export const TN_RWT_FAST_MS = 5;
 /** Jeda antar-frame Modbus RTU half-duplex: 4 ms di >=38400 bps, 25 ms di <=19200 bps (stabil 10 Hz @ 9600 bps). */
 const INTER_FRAME_DELAY_FAST_MS = 4;
 const INTER_FRAME_DELAY_SLOW_MS = 25;
@@ -727,6 +721,16 @@ export interface TnTelemetry {
     rest_time: number;
 }
 
+/**
+ * Gabungkan status alarm AL1–AL6 dari Operation Indicator Bit (301008 bit 10..15 = 100027..100032)
+ * dan ALARM Status Bit (301012 bit 0..6 = AL1..AL7) sesuai 03_Discrete_Input.md & 04_Input_Register.md.
+ */
+export function decodeTnAlarmBits(opIndicatorBit: number, alarmStatusReg = 0): number {
+    const ledAlarms = ((opIndicatorBit ?? 0) >> 10) & 0x3f;
+    const statusAlarms = (alarmStatusReg ?? 0) & 0x7f;
+    return ledAlarms | statusAlarms;
+}
+
 /** Baca 27 input register sekaligus (sama seperti modbus_bridge read_all). */
 export async function readTnTelemetry(port: any, slave: number, timeoutMs = 1200): Promise<TnTelemetry> {
     const data = await modbusReadInputRegisters(port, slave, 1000, 27, timeoutMs);
@@ -743,7 +747,7 @@ export async function readTnTelemetry(port: any, slave: number, timeoutMs = 1200
         out1_active: flags.out1_active,
         out2_active: flags.out2_active,
         at_running: flags.at_running,
-        alarm_bits: data[11] ?? 0,
+        alarm_bits: decodeTnAlarmBits(data[7] ?? 0, data[11] ?? 0),
         event_bits: data[10] ?? 0,
         ct1_current: data[12] ?? 0,
         ct2_current: data[13] ?? 0,
@@ -765,16 +769,18 @@ export interface TnFast {
     out1_active: boolean;
     out2_active: boolean;
     at_running: boolean;
+    alarm_bits: number;
+    event_bits: number;
 }
 
 /**
- * Baca ringan 8 register (1000-1007, ~21 byte ≈ 25ms di kabel) untuk
- * display tiap detik. Semua status flag di 301008 ikut didekode agar
- * OUT1/OUT2/AT tidak pernah berkedip.
+ * Baca ringan 12 register (1000-1011) tiap 100 ms (10 Hz) untuk live display & alarm real-time.
+ * Mencakup PV, DP, SV, MV, Operation Indicator Bit (301008), EVENT Status Bit (301011),
+ * dan ALARM Status Bit (301012) agar indikator alarm AL1–AL6 merespons instan sesuai datasheet.
  */
 export async function readTnFast(port: any, slave: number, timeoutMs = 600): Promise<TnFast> {
-    const data = await modbusReadInputRegisters(port, slave, 1000, 8, timeoutMs);
-    if (data.length < 8) throw new Error(`Respons cepat pendek (${data.length} register).`);
+    const data = await modbusReadInputRegisters(port, slave, 1000, 12, timeoutMs);
+    if (data.length < 12) throw new Error(`Respons cepat pendek (${data.length} register).`);
     const flags = decodeTnStatusFlag(data[7] ?? 0);
     return {
         pv: toInt16(data[0] ?? 0),
@@ -787,6 +793,8 @@ export async function readTnFast(port: any, slave: number, timeoutMs = 600): Pro
         out1_active: flags.out1_active,
         out2_active: flags.out2_active,
         at_running: flags.at_running,
+        alarm_bits: decodeTnAlarmBits(data[7] ?? 0, data[11] ?? 0),
+        event_bits: data[10] ?? 0,
     };
 }
 export interface BrowserLoggerOptions {

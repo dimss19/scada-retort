@@ -57,19 +57,22 @@ export function toOutputPercent(value: unknown): number | null {
 export function getAlarmIds(reading: any): string[] {
     if (!reading) return [];
 
+    // Prioritaskan alarm_bits (301012 / 301008 bit 10..15) agar live USB tidak tertutup objek alarms lama dari DB
+    if (typeof reading.alarm_bits === 'number' && Number.isFinite(reading.alarm_bits)) {
+        const bits = reading.alarm_bits;
+        // TN Series mendukung maksimal 6 Alarm (AL1..AL6, 03_Discrete_Input.md / 04_Input_Register.md / 13_Alarm_Output.md)
+        return Array.from({ length: 6 }, (_, index) => index)
+            .filter((index) => (bits & (1 << index)) !== 0)
+            .map((index) => `AL${index + 1}`);
+    }
+
     if (reading.alarms && typeof reading.alarms === 'object') {
         return Object.entries(reading.alarms)
             .filter(([key, active]) => Boolean(active) && /^al[1-6]$/i.test(key))
             .map(([key]) => key.toUpperCase());
     }
 
-    const bits = Number(reading.alarm_bits ?? 0);
-    if (!Number.isFinite(bits)) return [];
-
-    // TN Series mendukung maksimal 6 Alarm (AL1..AL6, 04_Input_Register.md / 13_Alarm_Output.md)
-    return Array.from({ length: 6 }, (_, index) => index)
-        .filter((index) => (bits & (1 << index)) !== 0)
-        .map((index) => `AL${index + 1}`);
+    return [];
 }
 
 export function getEventIds(reading: any): string[] {

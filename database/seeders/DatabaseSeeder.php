@@ -19,11 +19,11 @@ class DatabaseSeeder extends Seeder
     public function run(): void
     {
         // Default Admin User
-        User::firstOrCreate(
-            ['email' => 'admin@scada.local'],
+        User::updateOrCreate(
+            ['email' => 'admin@indahmesin.com'],
             [
                 'name' => 'Admin Operator',
-                'password' => bcrypt('password123'), // Default password
+                'password' => bcrypt('indahmesin2026'),
             ]
         );
 

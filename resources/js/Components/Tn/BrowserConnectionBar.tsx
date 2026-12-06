@@ -90,7 +90,7 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
             }
             const granted = await getGrantedPorts();
             const idx = granted.indexOf(port);
-            // Scanning otomatis: cek 115200 bps dulu; jika masih default 9600 bps, ubah otomatis ke 115200 bps.
+            // Scanning otomatis di default 9600 bps (fallback read-only jika unit di baudrate lain)
             const slaves = [slaveId, 1, 2, 3].filter((v, i, a) => a.indexOf(v) === i);
             try {
                 const res = await connectAndEnsureMaxBaud(port, slaves, (status) => note(status, true));
@@ -109,16 +109,7 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                     controllerId,
                 });
                 const pvText = res.pv !== null ? ` — PV ${res.pv.toFixed(Math.max(1, res.dp))} °C` : '';
-                if (res.upgraded) {
-                    note(
-                        `Terhubung: ${label} — Baudrate TN Autonics otomatis diubah dari 9600 → 115200 bps (RSw.t 5 ms)${pvText}.`,
-                        true,
-                    );
-                } else if (res.warning) {
-                    note(`Terhubung: ${label} (${res.baudRate} bps)${pvText}. ${res.warning}`, false);
-                } else {
-                    note(`Terhubung: ${label} (${res.baudRate} bps)${pvText}.`, true);
-                }
+                note(`Terhubung: ${label} (${res.baudRate} bps)${pvText}.`, true);
             } catch (e: any) {
                 note(
                     `USB terbuka tapi controller DIAM: ${e?.message || e} Cek kabel A/B tidak tertukar, power controller ON, dan slave ID benar.`,

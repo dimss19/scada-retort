@@ -102,5 +102,29 @@ describe('RetortIndustrialHmi Component', () => {
         );
         expect(screen.getByText('ALARM 5')).toBeInTheDocument();
         expect(screen.getByText('ALARM 6')).toBeInTheDocument();
+        // Tidak boleh menampilkan teks model TNL di header SCADA View
+        expect(screen.queryByText('TNL')).not.toBeInTheDocument();
+    });
+
+    it('triggers AL1..AL6 strictly from datasheet alarm_bits (bit 0..5) over stale alarms object', () => {
+        render(
+            <RetortIndustrialHmi
+                controllerModel="TNL"
+                isOnline={true}
+                telemetry={{ ...dummyTelemetry, activeAlarms: [] }}
+                sensorData={{
+                    pv: 1210,
+                    sv: 1210,
+                    decimal_point: 1,
+                    // Bit 1 (AL2) dan Bit 5 (AL6) aktif sesuai 04_Input_Register.md
+                    alarm_bits: (1 << 1) | (1 << 5),
+                    // Objek alarms lama (stale) semua false — harus kalah dari alarm_bits
+                    alarms: { al1: false, al2: false, al3: false, al4: false, al5: false, al6: false },
+                }}
+            />
+        );
+
+        const triggered = screen.getAllByText('TRIGGERED');
+        expect(triggered).toHaveLength(2);
     });
 });
