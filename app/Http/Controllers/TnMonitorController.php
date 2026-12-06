@@ -240,7 +240,7 @@ class TnMonitorController extends Controller
         ];
 
         // Jika data sempat terputus 1–3 detik (dan tidak sedang alarm), isi celah dengan interpolasi linear
-        $interpolated = TnGapInterpolator::fillGapIfNeeded($prev, $nextAttributes, $now);
+        TnGapInterpolator::fillGapIfNeeded($prev, $nextAttributes, $now);
 
         $reading = TnReading::create($nextAttributes);
 
@@ -265,10 +265,6 @@ class TnMonitorController extends Controller
             \Illuminate\Support\Facades\Log::debug('TnDataReceived broadcast skipped: ' . $e->getMessage());
         }
 
-        return response()->json([
-            'success' => true,
-            'reading_id' => $reading->id,
-            'interpolated_count' => count($interpolated),
-        ]);
+        return response()->json(['success' => true, 'reading_id' => $reading->id]);
     }
 }

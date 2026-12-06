@@ -76,7 +76,9 @@ class GapInterpolationTest extends TestCase
         ]);
         Carbon::setTestNow();
 
-        $res->assertOk()->assertJson(['success' => true, 'interpolated_count' => 1]);
+        $res->assertOk()
+            ->assertJson(['success' => true])
+            ->assertJsonMissingPath('interpolated_count');
 
         $readings = TnReading::where('tn_controller_id', $this->controller->id)->orderBy('created_at')->get();
         $this->assertCount(3, $readings);
@@ -103,7 +105,9 @@ class GapInterpolationTest extends TestCase
         ]);
         Carbon::setTestNow();
 
-        $res->assertOk()->assertJson(['success' => true, 'interpolated_count' => 3]);
+        $res->assertOk()
+            ->assertJson(['success' => true])
+            ->assertJsonMissingPath('interpolated_count');
 
         $pvs = TnReading::where('tn_controller_id', $this->controller->id)
             ->orderBy('created_at')
@@ -130,7 +134,9 @@ class GapInterpolationTest extends TestCase
         ]);
         Carbon::setTestNow();
 
-        $res->assertOk()->assertJson(['success' => true, 'interpolated_count' => 0]);
+        $res->assertOk()
+            ->assertJson(['success' => true])
+            ->assertJsonMissingPath('interpolated_count');
         $this->assertSame(2, TnReading::where('tn_controller_id', $this->controller->id)->count());
     }
 
@@ -150,7 +156,9 @@ class GapInterpolationTest extends TestCase
         ]);
         Carbon::setTestNow();
 
-        $res->assertOk()->assertJson(['success' => true, 'interpolated_count' => 0]);
+        $res->assertOk()
+            ->assertJson(['success' => true])
+            ->assertJsonMissingPath('interpolated_count');
         $this->assertSame(2, TnReading::where('tn_controller_id', $this->controller->id)->count());
     }
 
@@ -170,7 +178,9 @@ class GapInterpolationTest extends TestCase
         ]);
         Carbon::setTestNow();
 
-        $res->assertOk()->assertJson(['success' => true, 'interpolated_count' => 0]);
+        $res->assertOk()
+            ->assertJson(['success' => true])
+            ->assertJsonMissingPath('interpolated_count');
         $this->assertSame(2, TnReading::where('tn_controller_id', $this->controller->id)->count());
     }
 
@@ -190,7 +200,9 @@ class GapInterpolationTest extends TestCase
         ]);
         Carbon::setTestNow();
 
-        $res->assertOk()->assertJson(['success' => true, 'interpolated_count' => 0]);
+        $res->assertOk()
+            ->assertJson(['success' => true])
+            ->assertJsonMissingPath('interpolated_count');
         $this->assertSame(2, TnReading::where('tn_controller_id', $this->controller->id)->count());
     }
 
@@ -210,7 +222,9 @@ class GapInterpolationTest extends TestCase
         ]);
         Carbon::setTestNow();
 
-        $res->assertOk()->assertJson(['success' => true, 'interpolated_count' => 0]);
+        $res->assertOk()
+            ->assertJson(['success' => true])
+            ->assertJsonMissingPath('interpolated_count');
         $this->assertSame(2, TnReading::where('tn_controller_id', $this->controller->id)->count());
     }
 }
