@@ -221,6 +221,7 @@ class TnMonitorController extends Controller
             'step_current' => $validated['step_current'] ?? 0,
             'process_time' => $validated['process_time'] ?? 0,
             'rest_time' => $validated['rest_time'] ?? 0,
+            'created_at' => now(),
         ]);
 
         $tn->update([
@@ -234,6 +235,15 @@ class TnMonitorController extends Controller
         // Auto-history: proses dianggap selesai saat heating_mv kembali 0 —
         // history langsung ditutup + snapshot log tersimpan (sama spt poller).
         TnHistoryTracker::track($tn, $validated['heating_mv'] ?? 0);
+
+        // Push real-time ke browser via Reverb (monitor update <300ms,
+        // tanpa menunggu polling 1 detik). Kegagalan broadcast tidak
+        // boleh menggagalkan penyimpanan data.
+        try {
+            event(new \App\Events\TnDataReceived($tn, $reading));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::debug('TnDataReceived broadcast skipped: ' . $e->getMessage());
+        }
 
         return response()->json(['success' => true, 'reading_id' => $reading->id]);
     }

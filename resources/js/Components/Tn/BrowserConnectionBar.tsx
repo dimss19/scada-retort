@@ -2,8 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Usb, PlugZap, Unplug } from 'lucide-react';
 import {
     isWebSerialSupported,
-    getGrantedPorts,
     requestSerialPort,
+    getGrantedPorts,
     describeSerialPort,
     ensurePortOpen,
     closeSerialPort,
@@ -20,11 +20,13 @@ interface Props {
     slaveId: number;
 }
 
+type Health = 'idle' | 'live' | 'stale' | 'other';
+
 /**
- * Bar koneksi USB (Web Serial) untuk halaman Monitoring Dashboard.
- * Tanpa install apapun: pilih USB langsung dari Chrome, scan, test.
- * Logging 1 detik dijalankan BrowserLoggerHost (layout) sehingga tetap
- * jalan walau pindah halaman — bar ini hanya menampilkan statusnya.
+ * Bar koneksi USB (Web Serial) — tema gelap + aksen kuning khas sistem.
+ * Status badge mengikuti KESEHATAN aktual (baca terakhir), bukan sekadar
+ * "pernah pilih USB": kabel dicabut → badge merah walau port pernah dipilih.
+ * Logging 1 detik dijalankan BrowserLoggerHost (layout).
  */
 export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
     const supported = isWebSerialSupported();
@@ -33,13 +35,32 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
     const [busy, setBusy] = useState(false);
     const [msg, setMsg] = useState<string | null>(null);
     const [msgOk, setMsgOk] = useState(true);
+    const [, setNow] = useState(0);
 
     useEffect(() => subscribeSharedBrowserConnection(() => setShared(getSharedBrowserConnection())), []);
     useEffect(() => subscribeBrowserLogStats(() => setStats(getBrowserLogStats())), []);
+    // Re-render tiap detik agar badge stale ter-update walau tak ada pesan baru.
+    useEffect(() => {
+        const id = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(id);
+    }, []);
+    const [tabHidden, setTabHidden] = useState<boolean>(() => typeof document !== 'undefined' && document.visibilityState === 'hidden');
+    useEffect(() => {
+        const onVis = () => setTabHidden(document.visibilityState === 'hidden');
+        document.addEventListener('visibilitychange', onVis);
+        return () => document.removeEventListener('visibilitychange', onVis);
+    }, []);
 
-    // Logging milik host global; bar ini hanya mencerminkan statusnya
-    // untuk controller yg sedang dibuka.
     const logging = stats.active && stats.controllerId === controllerId;
+    const freshRead = stats.lastReadAt !== null && Date.now() - stats.lastReadAt < 4000;
+
+    const health: Health = !shared
+        ? 'idle'
+        : shared.controllerId !== controllerId
+          ? 'other'
+          : logging && freshRead
+            ? 'live'
+            : 'stale';
 
     const note = (text: string, ok: boolean) => {
         setMsg(text);
@@ -54,7 +75,12 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                 note('Pemilihan USB dibatalkan.', false);
                 return;
             }
-            await ensurePortOpen(port);
+            try {
+                await ensurePortOpen(port);
+            } catch (e: any) {
+                note(`USB tidak bisa DIBUKA (${e?.name || 'error'}): ${(e?.message || e)}. Kemungkinan dipakai aplikasi lain (tutup Arduino/TN Monitor/agent) lalu cabut-colok USB dan coba lagi.`, false);
+                return;
+            }
             const granted = await getGrantedPorts();
             const idx = granted.indexOf(port);
             // Verifikasi langsung: baca PV
@@ -71,7 +97,7 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                     lastErr = e?.message || String(e);
                 }
             }
-            note(`USB dipilih tapi tidak merespons Modbus: ${lastErr}`, false);
+            note(`USB terbuka tapi controller DIAM: ${lastErr} Cek kabel A/B tidak tertukar, power controller ON, dan slave ID benar.`, false);
         } catch (e: any) {
             note(`Gagal memilih USB: ${e?.message || e}`, false);
         } finally {
@@ -116,26 +142,40 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
         );
     }
 
+    const badge = {
+        idle: 'bg-slate-100 text-slate-500 border-slate-200',
+        live: 'bg-emerald-50 text-emerald-700 border-emerald-300',
+        stale: 'bg-rose-50 text-rose-700 border-rose-200',
+        other: 'bg-amber-50 text-amber-700 border-amber-300',
+    }[health];
+    const dot = {
+        idle: 'bg-slate-400',
+        live: 'bg-emerald-500 animate-pulse',
+        stale: 'bg-rose-500',
+        other: 'bg-amber-500',
+    }[health];
+    const badgeText = {
+        idle: 'USB BELUM TERHUBUNG',
+        live: 'USB TERHUBUNG',
+        stale: 'USB TERPUTUS',
+        other: 'USB MILIK CONTROLLER LAIN',
+    }[health];
+
     return (
         <div className="rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
             <div className="flex flex-wrap items-center gap-3">
-                <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-black border ${
-                        shared
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                            : 'bg-slate-100 text-slate-500 border-slate-200'
-                    }`}
-                >
-                    <span className={`h-2 w-2 rounded-full ${shared ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`}></span>
-                    {shared ? 'USB TERHUBUNG' : 'USB BELUM TERHUBUNG'}
+                <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-black border tracking-wider ${badge}`}>
+                    <span className={`h-2 w-2 rounded-full ${dot}`}></span>
+                    {badgeText}
                 </span>
                 {shared && (
                     <span className="font-mono text-xs font-bold text-slate-700">
                         {shared.label}
-                        {logging ? (
+                        {health === 'live' && (
                             <span className="ml-2 text-emerald-700">● LOG {stats.count} data (1 detik)</span>
-                        ) : (
-                            <span className="ml-2 text-amber-600">○ logging berhenti</span>
+                        )}
+                        {health === 'stale' && (
+                            <span className="ml-2 text-rose-600">○ tidak ada data &gt; 4 detik — cek kabel / colok ulang</span>
                         )}
                         {(() => {
                             const livePv =
@@ -143,7 +183,7 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                                     ? stats.pv / 10
                                     : shared.pv;
                             return livePv !== null && livePv !== undefined ? (
-                                <span className="ml-2 text-slate-500">PV {livePv.toFixed(1)} °C</span>
+                                <span className="ml-2 text-amber-700">PV {livePv.toFixed(1)} °C</span>
                             ) : null;
                         })()}
                     </span>
@@ -153,7 +193,7 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                         type="button"
                         onClick={handlePick}
                         disabled={busy}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 px-4 py-2 text-xs font-black text-slate-950 shadow-sm transition-all"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-yellow-300 hover:to-amber-400 disabled:opacity-50 px-4 py-2 text-xs font-black text-slate-950 shadow-md transition-all"
                     >
                         <Usb size={14} /> {busy ? 'Proses...' : shared ? 'Ganti USB' : 'Pilih USB'}
                     </button>
@@ -184,15 +224,22 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
             {shared && stats.lastError && stats.controllerId === controllerId && (
                 <p className="mt-2 text-xs font-semibold text-amber-600">Logging: {stats.lastError}</p>
             )}
-            {shared && shared.controllerId !== controllerId && (
+            {shared && logging && tabHidden && (
                 <p className="mt-2 text-xs font-semibold text-amber-600">
-                    USB ini terhubung untuk controller #{shared.controllerId} (logging tetap jalan ke sana).
+                    Tab ini tersembunyi — Chrome membatasi timer sehingga logging bisa melambat.
+                    Biarkan tab monitoring terbuka agar data 1 detik terjaga.
+                </p>
+            )}
+            {health === 'other' && (
+                <p className="mt-2 text-xs font-semibold text-amber-600">
+                    USB ini terhubung untuk controller #{shared?.controllerId} (logging tetap jalan ke sana).
                     Klik <b>Ganti USB</b> untuk memakai USB di controller ini.
                 </p>
             )}
-            {!shared && !msg && (
+            {health === 'idle' && !msg && (
                 <p className="mt-2 text-xs text-slate-500">
-                    Colok USB RS485 ke laptop ini, klik <b>Pilih USB</b> → pilih converter-nya di popup Chrome. Pindah laptop = ulangi di laptop itu.
+                    Colok USB RS485 ke laptop ini, klik <b className="text-amber-700">Pilih USB</b> → pilih converter-nya di popup Chrome. Pindah laptop = ulangi di laptop itu.
+                    <br />Tidak muncul di daftar? Install driver USB (CH340/CP210x) dulu — file installer ada di folder <span className="font-mono">drivers/</span> project ini.
                 </p>
             )}
         </div>

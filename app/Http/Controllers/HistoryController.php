@@ -86,4 +86,26 @@ class HistoryController extends Controller
         }
         return back()->with('success', "Group '{$name}' dihapus.");
     }
+
+    public function exportPdf(TnProcessHistory $history, Request $request)
+    {
+        $validated = $request->validate([
+            'html' => ['required', 'string', 'max:2000000'],
+        ]);
+
+        $pdf = \Barryvdh\DomPDF\Facade\Pdf::loadHTML($validated['html'])
+            ->setPaper('a4', 'portrait')
+            ->setOption('isHtml5ParserEnabled', true);
+
+        return $pdf->download("Laporan_Batch_{$history->id}.pdf");
+    }
+
+    public function printNative(TnProcessHistory $history, Request $request)
+    {
+        $request->validate([
+            'html' => ['nullable', 'string', 'max:2000000'],
+        ]);
+
+        return response()->json(['success' => true]);
+    }
 }

@@ -88,6 +88,10 @@ export default function EspMonitor({
     const [activeMenu, setActiveMenu] = useState<number | null>(null);
 
     const lastSeqRef = useRef<number>(0);
+    // Waktu pesan push terakhir (SSE/Echo). Kalau macet >3.5 detik,
+    // fallback polling tetap jalan walau koneksi SSE terlihat OPEN
+    // (kasus umum: buffer reverse-proxy menahan stream).
+    const lastPushAtRef = useRef<number>(Date.now());
 
     const applyTelemetryPayload = (data: any) => {
         if (!data) return;
@@ -126,6 +130,7 @@ export default function EspMonitor({
                 es.onmessage = (event) => {
                     try {
                         const payload = JSON.parse(event.data);
+                        lastPushAtRef.current = Date.now();
                         if (payload.seq != null) {
                             lastSeqRef.current = payload.seq;
                         }
@@ -170,17 +175,22 @@ export default function EspMonitor({
             channel = window.Echo.private(`retort.${device.machine_code}`);
             channel.listen('SensorDataReceived', (e: any) => {
                 const data = e?.data || e;
-                if (data) applyTelemetryPayload(data);
+                if (data) {
+                    lastPushAtRef.current = Date.now();
+                    applyTelemetryPayload(data);
+                }
             });
         }
 
-        // Fast fallback polling (every 2s) if SSE is offline
+        // Fallback polling: jalan tiap 2 detik BILA push macet (>3.5 detik
+        // tanpa pesan) ATAU SSE tertutup — data tetap auto-refresh.
         const pollInterval = setInterval(async () => {
             if (Date.now() - lastUpdateRef.current > 30000) {
                 setIsOnline(false);
             }
 
-            if (!es || es.readyState === EventSource.CLOSED) {
+            const pushStale = Date.now() - lastPushAtRef.current > 3500;
+            if (!es || es.readyState === EventSource.CLOSED || pushStale) {
                 try {
                     const res = await fetch(route('esp.live', { machine_code: device.machine_code }), {
                         headers: { Accept: 'application/json' },

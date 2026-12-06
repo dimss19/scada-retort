@@ -83,7 +83,11 @@ class MqttSubscribeCommand extends Command
                     \Illuminate\Support\Facades\Cache::put("esp_latest_telemetry_{$machineCode}", $normalized, now()->addMinutes(15));
                     
                     // Increment SSE sequence for realtime stream push
-                    \Illuminate\Support\Facades\Cache::increment("esp_telemetry_seq_{$machineCode}");
+                    // (get+put, bukan increment(): increment() database-cache
+                    // gagal diam-diam saat key belum ada sehingga seq macet)
+                    $seqKey = "esp_telemetry_seq_{$machineCode}";
+                    $seq = (int) \Illuminate\Support\Facades\Cache::get($seqKey, 0) + 1;
+                    \Illuminate\Support\Facades\Cache::put($seqKey, $seq, now()->addMinutes(15));
 
                     // Keep rolling buffer of last 120 telemetry points for live chart initialization
                     $historyKey = "esp_telemetry_history_{$machineCode}";

@@ -194,7 +194,7 @@ class EspMonitorController extends Controller
                     $lastSeq = $currentSeq;
                 }
 
-                usleep(50000); // 50ms interval check
+                usleep(250000); // cek tiap 250ms (cukup untuk data 1/detik, hemat query cache)
             }
 
             echo ": heartbeat\n\n";

@@ -120,14 +120,28 @@ export async function requestSerialPort(): Promise<any | null> {
     }
 }
 
-export async function ensurePortOpen(port: any, baudRate = DEFAULT_BAUD): Promise<void> {
-    if (port.readable && port.writable) return; // sudah open? Web Serial tidak ada .opened flag yg stabil, cek readable
+export async function ensurePortOpen(port: any, baudRate = DEFAULT_BAUD, force = false): Promise<void> {
+    if (force) {
+        try {
+            await port.close();
+        } catch {
+            // abaikan
+        }
+    } else if (port.readable && port.writable) {
+        return; // sudah terbuka
+    }
     try {
-        await port.open({ baudRate, dataBits: 8, stopBits: 2, parity: 'none', bufferSize: 4096, flowControl: 'none' });
+        await port.open({ baudRate, dataBits: 8, stopBits: 2, parity: 'none', flowControl: 'none' });
     } catch (e: any) {
         // Sudah terbuka di tab ini
         if (e?.name === 'InvalidStateError') return;
         throw e;
+    }
+    // Banyak converter RS485 murah (CH340) butuh DTR/RTS aktif agar bisa TX.
+    try {
+        await port.setSignals?.({ dataTerminalReady: true, requestToSend: true });
+    } catch {
+        // abaikan — tidak semua adapter mendukung
     }
 }
 
@@ -212,23 +226,78 @@ function flatten(chunks: Uint8Array[]): Uint8Array {
     return out;
 }
 
+/** Buang byte basi di buffer OS (sisa sesi sebelumnya) agar respons pertama valid. */
+async function flushInput(port: any): Promise<void> {
+    let reader: any = null;
+    try {
+        reader = port.readable.getReader();
+    } catch {
+        return;
+    }
+    try {
+        for (;;) {
+            let timer: any;
+            const timeoutP = new Promise<any>((resolve) => {
+                timer = setTimeout(() => resolve({ __timeout: true }), 80);
+            });
+            let res: any;
+            try {
+                res = await Promise.race([reader.read(), timeoutP]);
+            } finally {
+                clearTimeout(timer);
+            }
+            if (res?.__timeout || res.done || !res.value) break;
+        }
+    } finally {
+        try {
+            await reader.cancel();
+        } catch {
+            // abaikan
+        }
+        try {
+            reader.releaseLock();
+        } catch {
+            // abaikan
+        }
+    }
+}
+
+function isTransportError(e: any): boolean {
+    const msg = `${e?.name || ''} ${e?.message || e || ''}`.toLowerCase();
+    return ['invalidstate', 'networkerror', 'port is closed', 'not open', 'cannot write', 'cannot read', 'device has been lost', 'device lost'].some((k) => msg.includes(k));
+}
+
 async function transact(port: any, frame: Uint8Array, expectedLen: number, timeoutMs = 1200): Promise<Uint8Array> {
     // Lewat antrean agar tidak ada 2 frame yg tumpang-tindih di bus RS485.
     return runSerialExclusive(async () => {
-        await ensurePortOpen(port);
-        // jeda antar-frame agar bus RS485 half-duplex stabil
-        await sleep(30);
-        await writeFrame(port, frame);
-        const resp = await readExact(port, expectedLen, timeoutMs);
-        if (!checkCrc(resp)) throw new Error('CRC Modbus tidak valid — kemungkinan noise kabel / baudrate salah.');
-        return resp;
+        try {
+            return await transactOnce(port, frame, expectedLen, timeoutMs);
+        } catch (e: any) {
+            // Sekali coba ulang dengan buka-ulang paksa untuk error transport
+            // (handle basi setelah cabut-colok). Error device (timeout/CRC)
+            // TIDAK diulang — itu masalah kabel/slave, bukan port.
+            if (!isTransportError(e)) throw e;
+            await ensurePortOpen(port, DEFAULT_BAUD, true);
+            return transactOnce(port, frame, expectedLen, timeoutMs);
+        }
     });
 }
 
+async function transactOnce(port: any, frame: Uint8Array, expectedLen: number, timeoutMs: number): Promise<Uint8Array> {
+    await ensurePortOpen(port);
+    // jeda antar-frame agar bus RS485 half-duplex stabil
+    await sleep(30);
+    await flushInput(port);
+    await writeFrame(port, frame);
+    const resp = await readExact(port, expectedLen, timeoutMs);
+    if (!checkCrc(resp)) throw new Error('CRC Modbus tidak valid — kemungkinan noise kabel / baudrate salah.');
+    return resp;
+}
+
 // ---------- Modbus operations ----------
-export async function modbusReadInputRegisters(port: any, slave: number, addr: number, count: number): Promise<number[]> {
+export async function modbusReadInputRegisters(port: any, slave: number, addr: number, count: number, timeoutMs = 1200): Promise<number[]> {
     const frame = buildReadInputFrame(slave, addr, count);
-    const resp = await transact(port, frame, 5 + 2 * count);
+    const resp = await transact(port, frame, 5 + 2 * count, timeoutMs);
     if (resp[0] !== (slave & 0xff)) throw new Error('Slave ID respons tidak cocok.');
     if (resp[1] === 0x84) throw new Error(`Modbus exception 0x${resp[2].toString(16)} saat baca.`);
     if (resp[1] !== 0x04) throw new Error('Fungsi respons Modbus tak terduga.');
@@ -238,22 +307,22 @@ export async function modbusReadInputRegisters(port: any, slave: number, addr: n
     return regs;
 }
 
-export async function modbusWriteSingleRegister(port: any, slave: number, addr: number, value: number): Promise<void> {
+export async function modbusWriteSingleRegister(port: any, slave: number, addr: number, value: number, timeoutMs = 1500): Promise<void> {
     const frame = buildWriteSingleRegisterFrame(slave, addr, value);
-    const resp = await transact(port, frame, 8);
+    const resp = await transact(port, frame, 8, timeoutMs);
     if (resp[1] === 0x86) throw new Error(`Modbus exception 0x${resp[2].toString(16)} saat tulis register.`);
 }
 
-export async function modbusWriteSingleCoil(port: any, slave: number, addr: number, on: boolean): Promise<void> {
+export async function modbusWriteSingleCoil(port: any, slave: number, addr: number, on: boolean, timeoutMs = 1500): Promise<void> {
     const frame = buildWriteSingleCoilFrame(slave, addr, on);
-    const resp = await transact(port, frame, 8);
+    const resp = await transact(port, frame, 8, timeoutMs);
     if (resp[1] === 0x85) throw new Error(`Modbus exception 0x${resp[2].toString(16)} saat tulis coil.`);
 }
 
 /** FC03: baca holding register (dipakai baca konfigurasi pattern 200/209). */
-export async function modbusReadHoldingRegisters(port: any, slave: number, addr: number, count: number): Promise<number[]> {
+export async function modbusReadHoldingRegisters(port: any, slave: number, addr: number, count: number, timeoutMs = 1200): Promise<number[]> {
     const frame = buildReadHoldingFrame(slave, addr, count);
-    const resp = await transact(port, frame, 5 + 2 * count);
+    const resp = await transact(port, frame, 5 + 2 * count, timeoutMs);
     if (resp[0] !== (slave & 0xff)) throw new Error('Slave ID respons tidak cocok.');
     if (resp[1] === 0x83) throw new Error(`Modbus exception 0x${resp[2].toString(16)} saat baca holding.`);
     if (resp[1] !== 0x03) throw new Error('Fungsi respons Modbus tak terduga.');
@@ -264,9 +333,9 @@ export async function modbusReadHoldingRegisters(port: any, slave: number, addr:
 }
 
 /** FC16: tulis banyak register sekaligus (dipakai tulis pattern). Respons echo 8 byte. */
-export async function modbusWriteMultipleRegisters(port: any, slave: number, addr: number, values: number[]): Promise<void> {
+export async function modbusWriteMultipleRegisters(port: any, slave: number, addr: number, values: number[], timeoutMs = 2000): Promise<void> {
     const frame = buildWriteMultipleFrame(slave, addr, values);
-    const resp = await transact(port, frame, 8);
+    const resp = await transact(port, frame, 8, timeoutMs);
     if (resp[1] === 0x90) throw new Error(`Modbus exception 0x${resp[2].toString(16)} saat tulis multi-register.`);
     const echoAddr = (resp[2] << 8) | resp[3];
     const echoCount = (resp[4] << 8) | resp[5];
@@ -275,9 +344,60 @@ export async function modbusWriteMultipleRegisters(port: any, slave: number, add
     }
 }
 
+export interface PatternWriteCheck {
+    ok: boolean;
+    mismatches: Array<{ addr: number; wrote: number; read: number; label: string }>;
+}
+
+/**
+ * Verifikasi tulis pattern: baca balik 204/200/209 lalu bandingkan.
+ * ACK tulis saja tidak cukup — controller bisa mengabaikan tulis
+ * (mis. saat RUN) tanpa error. Kembalikan daftar yg tidak cocok.
+ */
+export async function verifyPatternWrite(
+    port: any,
+    slave: number,
+    payload: { pattern_number: number; config: number[]; steps: number[] },
+): Promise<PatternWriteCheck> {
+    const mismatches: PatternWriteCheck['mismatches'] = [];
+    const readNum = (await modbusReadHoldingRegisters(port, slave, 204, 1))[0];
+    if (readNum !== payload.pattern_number) {
+        mismatches.push({ addr: 204, wrote: payload.pattern_number, read: readNum ?? -1, label: 'PTN (nomor pattern)' });
+    }
+    const cfg = await modbusReadHoldingRegisters(port, slave, 200, 9);
+    const cfgLabels = ['tUNI', 'PtnS', 'Wt.W', 'Wt.t', 'PTN', 'RPT', 'P.End', 'PID', 'StpN'];
+    payload.config.forEach((v, i) => {
+        if ((cfg[i] ?? -1) !== v) {
+            mismatches.push({ addr: 200 + i, wrote: v, read: cfg[i] ?? -1, label: cfgLabels[i] ?? `CFG${i}` });
+        }
+    });
+    const steps = await modbusReadHoldingRegisters(port, slave, 209, 40);
+    payload.steps.forEach((v, i) => {
+        if ((steps[i] ?? -1) !== v) {
+            const stepNo = Math.floor(i / 2);
+            const isSv = i % 2 === 0;
+            mismatches.push({
+                addr: 209 + i,
+                wrote: v,
+                read: steps[i] ?? -1,
+                label: isSv ? `TS${stepNo} (SV step ${stepNo})` : `TM${stepNo} (waktu step ${stepNo})`,
+            });
+        }
+    });
+    return { ok: mismatches.length === 0, mismatches };
+}
+
+/** Format nilai TIM MMSS (mis. 300) menjadi "3:00" untuk preview. */
+export function formatMmSs(val: number): string {
+    const n = Math.max(0, Math.floor(Number(val) || 0));
+    const mm = Math.floor(n / 100);
+    const ss = Math.min(59, n % 100);
+    return `${mm}:${ss.toString().padStart(2, '0')}`;
+}
+
 /** Test koneksi: baca PV di input register 1000 (mirror modbus_bridge.test_connection). */
-export async function testModbusConnection(port: any, slave: number): Promise<{ pv: number | null; raw: number[] }> {
-    const raw = await modbusReadInputRegisters(port, slave, 1000, 1);
+export async function testModbusConnection(port: any, slave: number, timeoutMs = 1200): Promise<{ pv: number | null; raw: number[] }> {
+    const raw = await modbusReadInputRegisters(port, slave, 1000, 1, timeoutMs);
     return { pv: raw.length > 0 ? raw[0] / 10 : null, raw };
 }
 
@@ -392,8 +512,8 @@ export interface TnTelemetry {
 }
 
 /** Baca 27 input register sekaligus (sama seperti modbus_bridge read_all). */
-export async function readTnTelemetry(port: any, slave: number): Promise<TnTelemetry> {
-    const data = await modbusReadInputRegisters(port, slave, 1000, 27);
+export async function readTnTelemetry(port: any, slave: number, timeoutMs = 1200): Promise<TnTelemetry> {
+    const data = await modbusReadInputRegisters(port, slave, 1000, 27, timeoutMs);
     if (data.length < 24) throw new Error(`Respons telemetri pendek (${data.length} register).`);
     const flags = decodeTnStatusFlag(data[7] ?? 0);
     return {
@@ -418,27 +538,135 @@ export async function readTnTelemetry(port: any, slave: number): Promise<TnTelem
     };
 }
 
-// ---------- Logging per detik ke VPS ----------
+export interface TnFast {
+    pv: number;
+    decimal_point: number;
+    sv: number;
+    heating_mv: number;
+    cooling_mv: number;
+    run_status: boolean;
+    auto_manual: boolean;
+}
+
+/**
+ * Baca ringan 8 register (1000-1007, ~21 byte ≈ 25ms di kabel) untuk
+ * display tiap detik. Baca penuh 27 register hanya tiap beberapa detik
+ * untuk history. Field lain diisi default server-side (nullable).
+ */
+export async function readTnFast(port: any, slave: number, timeoutMs = 600): Promise<TnFast> {
+    const data = await modbusReadInputRegisters(port, slave, 1000, 8, timeoutMs);
+    if (data.length < 8) throw new Error(`Respons cepat pendek (${data.length} register).`);
+    const flags = decodeTnStatusFlag(data[7] ?? 0);
+    return {
+        pv: data[0] ?? 0,
+        decimal_point: data[1] ?? 0,
+        sv: data[3] ?? 0,
+        heating_mv: data[4] ?? 0,
+        cooling_mv: data[5] ?? 0,
+        run_status: flags.run_status,
+        auto_manual: flags.auto_manual,
+    };
+}
 export interface BrowserLoggerOptions {
     /** Contoh: route('tn.ingest-reading', controllerId) */
     postUrl: string;
     getConnection: () => { port: any; slave: number } | null;
     intervalMs?: number;
+    /** Tiap berapa tick baca penuh 27 register (default tiap 5 tick). */
+    fullEveryNTicks?: number;
+    /** Timeout baca cepat/full Modbus — fail fast agar jadwal 1 detik terjaga. */
+    fastTimeoutMs?: number;
+    fullTimeoutMs?: number;
     csrfToken?: string;
     onTick?: (info: { count: number; pv: number }) => void;
+    /** Dipanggil setiap baca serial BERHASIL (sebelum upload) — untuk status kesehatan. */
+    onRead?: () => void;
     onError?: (message: string, consecutiveFailures: number) => void;
 }
 
+function postWithTimeout(url: string, body: unknown, csrfToken: string | undefined, ms: number): Promise<void> {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
+    return fetch(url, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            ...(csrfToken ? { 'X-CSRF-TOKEN': csrfToken } : {}),
+        },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+    })
+        .then(async (res) => {
+            if (!res.ok) throw new Error(`Server VPS menolak data (HTTP ${res.status}).`);
+        })
+        .finally(() => clearTimeout(t));
+}
+
 /**
- * Loop baca telemetri tiap `intervalMs` (default 1000ms) lalu POST ke VPS.
- * Rantai berurutan (tidak menumpuk): baca -> kirim -> jadwalkan berikutnya.
+ * Loop baca tiap `intervalMs` (default 1000ms):
+ *  - baca RINGAN (8 register, timeout pendek) tiap tick untuk display;
+ *  - baca PENUH (27 register) tiap N tick untuk history;
+ *  - upload jalan di antre FIFO terpisah — jaringan lambat/putus TIDAK
+ *    menunda jadwal baca berikutnya (urutan terjaga, retry 3x);
+ *  - setelah 3 gagal beruntun, port ditutup + dibuka ulang otomatis.
  * Kembalikan fungsi stop().
  */
 export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
     const intervalMs = options.intervalMs ?? 1000;
+    const fullEvery = Math.max(1, options.fullEveryNTicks ?? 5);
+    const fastTimeout = options.fastTimeoutMs ?? 600;
+    const fullTimeout = options.fullTimeoutMs ?? 1500;
     let stopped = false;
-    let count = 0;
+    let count = 0; // data yg berhasil terkirim
+    let tick = 0;
     let failures = 0;
+
+    // --- Antre upload FIFO (terpisah dari jadwal baca) ---
+    const outbox: Array<{ body: unknown; tries: number }> = [];
+    let pumping = false;
+    let retryTimer: any = null;
+
+    const pump = async () => {
+        if (pumping || stopped) return;
+        pumping = true;
+        try {
+            while (outbox.length > 0 && !stopped) {
+                const item = outbox[0];
+                try {
+                    await postWithTimeout(options.postUrl, item.body, options.csrfToken, 4000);
+                    outbox.shift();
+                    count++;
+                    const pv = (item.body as any)?.pv ?? 0;
+                    options.onTick?.({ count, pv });
+                } catch (e: any) {
+                    item.tries++;
+                    if (item.tries >= 3) {
+                        outbox.shift();
+                        options.onError?.(`Upload gagal 3x, 1 data dibuang (${e?.message || e}).`, failures);
+                    }
+                    break; // coba lagi nanti, urutan FIFO terjaga
+                }
+            }
+        } finally {
+            pumping = false;
+        }
+        if (outbox.length > 0 && !stopped && retryTimer === null) {
+            retryTimer = setTimeout(() => {
+                retryTimer = null;
+                pump();
+            }, 2000);
+        }
+    };
+
+    const enqueue = (body: unknown) => {
+        if (outbox.length >= 60) {
+            outbox.shift(); // buang tertua saat offline lama, jangan bocor memori
+            options.onError?.('Jaringan lambat: antre upload penuh, data tertua dibuang.', failures);
+        }
+        outbox.push({ body, tries: 0 });
+        pump();
+    };
 
     const loop = async () => {
         if (stopped) return;
@@ -449,24 +677,31 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
                 failures++;
                 options.onError?.('USB tidak terhubung — logging menunggu koneksi.', failures);
             } else {
-                const t = await readTnTelemetry(conn.port, conn.slave);
-                const res = await fetch(options.postUrl, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Accept: 'application/json',
-                        ...(options.csrfToken ? { 'X-CSRF-TOKEN': options.csrfToken } : {}),
-                    },
-                    body: JSON.stringify(t),
-                });
-                if (!res.ok) throw new Error(`Server VPS menolak data (HTTP ${res.status}).`);
+                tick++;
+                const isFull = tick % fullEvery === 0;
+                const body = isFull
+                    ? await readTnTelemetry(conn.port, conn.slave, fullTimeout)
+                    : await readTnFast(conn.port, conn.slave, fastTimeout);
                 failures = 0;
-                count++;
-                options.onTick?.({ count, pv: t.pv });
+                options.onRead?.();
+                enqueue(body);
             }
         } catch (e: any) {
             failures++;
             options.onError?.(e?.message || String(e), failures);
+            // Auto-reopen: 3 gagal beruntun → tutup + buka ulang port.
+            if (failures === 3) {
+                try {
+                    const conn = options.getConnection();
+                    if (conn) {
+                        await closeSerialPort(conn.port).catch(() => undefined);
+                        await ensurePortOpen(conn.port);
+                        options.onError?.('Port USB dibuka ulang otomatis.', failures);
+                    }
+                } catch {
+                    // biarkan tick berikutnya mencoba lagi
+                }
+            }
         } finally {
             if (!stopped) {
                 const elapsed = Date.now() - startedAt;
@@ -478,6 +713,10 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
     setTimeout(loop, 0);
     return () => {
         stopped = true;
+        if (retryTimer !== null) {
+            clearTimeout(retryTimer);
+            retryTimer = null;
+        }
     };
 }
 // Mencegah 2 transaksi jalan bersamaan (mis. polling PV + test pin)
@@ -537,11 +776,13 @@ export interface BrowserLogStats {
     count: number;
     /** PV mentah (raw register, bagi 10 untuk °C). Diupdate tiap tick tanpa menyentuh koneksi shared. */
     pv: number | null;
+    /** Waktu baca serial terakhir yg BERHASIL (ms epoch).null = belum pernah. */
+    lastReadAt: number | null;
     lastError: string | null;
     controllerId: number | null;
 }
 
-let logStats: BrowserLogStats = { active: false, count: 0, pv: null, lastError: null, controllerId: null };
+let logStats: BrowserLogStats = { active: false, count: 0, pv: null, lastReadAt: null, lastError: null, controllerId: null };
 const logStatsListeners = new Set<() => void>();
 
 export function getBrowserLogStats(): BrowserLogStats {

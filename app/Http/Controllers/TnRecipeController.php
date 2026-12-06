@@ -189,10 +189,26 @@ class TnRecipeController extends Controller {
         ));
     }
 
+    protected function scannedTemplateName(int $p, $tn): string
+    {
+        $name = 'Pattern ' . $p;
+        if (!empty($tn->name)) {
+            $name .= ' (' . $tn->name . ')';
+        }
+        return $name;
+    }
+
+    protected function findDuplicateTemplate(string $name): ?TnRecipeTemplate
+    {
+        return TnRecipeTemplate::whereRaw('LOWER(TRIM(name)) = ?', [mb_strtolower(trim($name))])->first();
+    }
+
     /**
      * Simpan hasil scan pattern yg dibaca browser via USB.
      * Body: tn_id, pattern_number (0-9), config (9 int), steps (40 int).
      * Parsing sama persis dengan scanAllPatterns().
+     * Jika nama sudah ada: kembalikan flag duplicate (tanpa menyimpan),
+     * kecuali on_duplicate = skip|overwrite|create.
      */
     public function scanSave(Request $request)
     {
@@ -203,6 +219,7 @@ class TnRecipeController extends Controller {
             'config.*' => ['integer'],
             'steps' => ['required', 'array', 'size:40'],
             'steps.*' => ['integer'],
+            'on_duplicate' => ['nullable', 'in:skip,overwrite,create'],
         ]);
 
         $tn = \App\Models\TnController::findOrFail($validated['tn_id']);
@@ -215,10 +232,61 @@ class TnRecipeController extends Controller {
             return response()->json(['success' => false, 'message' => "Pattern {$p} kosong (0 step), tidak disimpan."], 422);
         }
 
-        $template = DB::transaction(function () use ($p, $configData, $stepsData, $stepCount, $tn, $request) {
+        $name = $this->scannedTemplateName($p, $tn);
+        $existing = $this->findDuplicateTemplate($name);
+        $mode = $request->input('on_duplicate');
+
+        if ($existing && !$mode) {
+            return response()->json([
+                'success' => false,
+                'duplicate' => true,
+                'message' => "Pattern '{$name}' sudah ada (ID #{$existing->id}).",
+                'existing' => [
+                    'id' => $existing->id,
+                    'name' => $existing->name,
+                    'step_count' => $existing->step_count,
+                    'updated_at' => $existing->updated_at,
+                ],
+                'new' => ['step_count' => $stepCount],
+            ]);
+        }
+
+        if ($existing && $mode === 'skip') {
+            return response()->json(['success' => true, 'skipped' => true, 'message' => "Pattern '{$name}' dilewati (sudah ada)."]);
+        }
+
+        if ($existing && $mode === 'overwrite') {
+            DB::transaction(function () use ($existing, $p, $configData, $stepsData, $stepCount, $tn) {
+                $existing->update([
+                    'time_unit' => $configData[0] == 0 ? 'MM.SS' : 'HH.MM',
+                    'start_condition' => $configData[1] == 0 ? 'SSV' : 'SPV',
+                    'wait_width' => $configData[2] ?? 0,
+                    'wait_time' => $configData[3] ?? 0,
+                    'pattern_number' => $p,
+                    'repetitions' => $configData[5] ?? 0,
+                    'pattern_end_state' => ['STOP', 'HOLD', 'NEXT', 'PRE'][$configData[6] ?? 0] ?? 'STOP',
+                    'pid_group' => $configData[7] ?? 0,
+                    'step_count' => $stepCount,
+                    'revision' => ($existing->revision ?? 1) + 1,
+                    'process_parameters' => array_merge($existing->process_parameters ?? [], ['scanned_from' => $tn->id, 'via' => 'browser-usb']),
+                ]);
+                $existing->steps()->delete();
+                for ($i = 0; $i < $stepCount; $i++) {
+                    $existing->steps()->create([
+                        'step_number' => $i + 1,
+                        'step_name' => 'Step ' . ($i + 1),
+                        'target_sv' => $stepsData[$i * 2] ?? 0,
+                        'duration' => $stepsData[($i * 2) + 1] ?? 0,
+                    ]);
+                }
+            });
+            return response()->json(['success' => true, 'updated' => true, 'message' => "Pattern '{$name}' ditimpa data baru ({$stepCount} step).", 'recipe_id' => $existing->id]);
+        }
+
+        $template = DB::transaction(function () use ($p, $configData, $stepsData, $stepCount, $tn, $request, $name) {
             $template = TnRecipeTemplate::create([
                 'recipe_code' => 'P' . $p . '-' . uniqid(),
-                'name' => 'Pattern ' . $p . ($tn->name && strtolower(trim($tn->name)) !== 'asa' ? ' (' . $tn->name . ')' : ''),
+                'name' => $name,
                 'status' => 'Draft',
                 'version' => '1.0',
                 'revision' => 1,
@@ -371,7 +439,8 @@ class TnRecipeController extends Controller {
         $originalPatternNum = $patternResult['data'][0];
 
         $scannedCount = 0;
-        
+        $skippedCount = 0;
+
         // 3. Loop 0 to 9
         for ($p = 0; $p < 10; $p++) {
             // Write pattern number
@@ -391,8 +460,12 @@ class TnRecipeController extends Controller {
             
             $stepCount = $configData[8] ?? 0;
             
-            // Only save if there are actual steps
+            // Only save if there are actual steps; skip jika nama sudah ada (duplikat)
             if ($stepCount > 0) {
+                if ($this->findDuplicateTemplate($this->scannedTemplateName($p, $tn))) {
+                    $skippedCount++;
+                    continue;
+                }
                 DB::transaction(function() use ($p, $configData, $stepsData, $stepCount, $tn, $request) {
                     $template = TnRecipeTemplate::create([
                         'recipe_code' => 'P' . $p . '-' . uniqid(),
@@ -429,7 +502,7 @@ class TnRecipeController extends Controller {
         // 4. Restore original pattern number
         $modbus->writeSingleRegister($tn, 204, $originalPatternNum);
 
-        return response()->json(['message' => "Successfully scanned and saved {$scannedCount} patterns."]);
+        return response()->json(['message' => "Successfully scanned and saved {$scannedCount} patterns." . ($skippedCount > 0 ? " ({$skippedCount} duplikat dilewati.)" : '')]);
     }
 
     private function validateRecipe(Request $r,?TnRecipeTemplate $recipe=null):array{return $r->validate([

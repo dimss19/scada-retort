@@ -90,6 +90,44 @@ export default function BrowserLoggerHost() {
     // Tanpa guard, setiap tick melahirkan loop baru (bacaan berlipat).
     const activePortRef = useRef<any | null>(null);
     const stopRef = useRef<(() => void) | null>(null);
+    const wakeLockRef = useRef<any | null>(null);
+
+    const acquireWakeLock = async () => {
+        try {
+            const wl = await (navigator as any).wakeLock?.request('screen');
+            if (wl) {
+                wakeLockRef.current = wl;
+                wl.addEventListener?.('release', () => {
+                    if (wakeLockRef.current === wl) wakeLockRef.current = null;
+                });
+            }
+        } catch {
+            // HP/browser lama: abaikan, logging tetap jalan saat tab aktif
+        }
+    };
+
+    const releaseWakeLock = async () => {
+        try {
+            await wakeLockRef.current?.release();
+        } catch {
+            // abaikan
+        }
+        wakeLockRef.current = null;
+    };
+
+    // Wake Lock lepas saat tab disembunyikan OS/browser — rebut saat kembali.
+    useEffect(() => {
+        const onVisible = () => {
+            if (document.visibilityState === 'visible' && activePortRef.current && !wakeLockRef.current) {
+                acquireWakeLock();
+            }
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            document.removeEventListener('visibilitychange', onVisible);
+            releaseWakeLock();
+        };
+    }, []);
 
     useEffect(
         () =>
@@ -99,14 +137,16 @@ export default function BrowserLoggerHost() {
                     stopRef.current?.();
                     stopRef.current = null;
                     activePortRef.current = null;
-                    setBrowserLogStats({ active: false, pv: null, controllerId: null });
+                    releaseWakeLock();
+                    setBrowserLogStats({ active: false, pv: null, lastReadAt: null, controllerId: null });
                     return;
                 }
                 if (cur.port === activePortRef.current) return; // loop sudah jalan
                 stopRef.current?.();
                 activePortRef.current = cur.port;
+                acquireWakeLock();
                 const csrf = (document.querySelector('meta[name="csrf-token"]') as any)?.content || '';
-                setBrowserLogStats({ active: true, count: 0, pv: null, lastError: null, controllerId: cur.controllerId });
+                setBrowserLogStats({ active: true, count: 0, pv: null, lastReadAt: null, lastError: null, controllerId: cur.controllerId });
                 const stop = startBrowserLogging({
                     postUrl: route('tn.ingest-reading', cur.controllerId),
                     getConnection: () => {
@@ -119,6 +159,9 @@ export default function BrowserLoggerHost() {
                         // Hanya update stats — JANGAN setShared* di sini
                         // agar tidak memicu subscriber & melahirkan loop baru.
                         setBrowserLogStats({ active: true, count, pv, lastError: null, controllerId: cur.controllerId });
+                    },
+                    onRead: () => {
+                        setBrowserLogStats({ lastReadAt: Date.now() });
                     },
                     onError: (message) => {
                         setBrowserLogStats({ active: true, lastError: message, controllerId: cur.controllerId });

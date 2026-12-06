@@ -64,6 +64,8 @@ Route::middleware('auth')->group(function () {
         return Inertia::render('Operations', ['module' => 'historian', 'histories' => $histories, 'groups' => $groups]);
     })->name('historian.index');
     Route::get('/historian/{history}', [\App\Http\Controllers\HistoryController::class, 'show'])->name('historian.show');
+    Route::post('/historian/{history}/export-pdf', [\App\Http\Controllers\HistoryController::class, 'exportPdf'])->name('historian.export-pdf');
+    Route::post('/historian/{history}/print-native', [\App\Http\Controllers\HistoryController::class, 'printNative'])->name('historian.print-native');
     Route::post('/history/{history}/verify', [\App\Http\Controllers\HistoryController::class, 'verify'])->name('tn.history.verify');
     Route::post('/history-groups', [\App\Http\Controllers\HistoryController::class, 'storeGroup'])->name('tn.history-groups.store');
     Route::put('/history-groups/{group}', [\App\Http\Controllers\HistoryController::class, 'updateGroup'])->name('tn.history-groups.update');

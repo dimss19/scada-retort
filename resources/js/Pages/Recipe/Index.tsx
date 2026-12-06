@@ -8,6 +8,8 @@ import {
     modbusReadHoldingRegisters,
     modbusWriteSingleRegister,
     modbusWriteMultipleRegisters,
+    verifyPatternWrite,
+    formatMmSs,
 } from '@/Components/Tn/webSerialModbus';
 
 export default function Index({ recipes = [], controllers = [] }: { recipes?: any[], controllers?: any[] }) {
@@ -18,6 +20,12 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
 
     const [applyingId, setApplyingId] = useState<number | null>(null);
     const [usbConnected, setUsbConnected] = useState<boolean>(() => !!getSharedBrowserConnection());
+    const [dupPrompt, setDupPrompt] = useState<{
+        pattern: number;
+        existing: { id: number; name: string; step_count: number; updated_at: string };
+        newSteps: number;
+        resolve: (choice: 'overwrite' | 'create' | 'skip') => void;
+    } | null>(null);
 
     useEffect(
         () => subscribeSharedBrowserConnection(() => setUsbConnected(!!getSharedBrowserConnection())),
@@ -38,29 +46,62 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
     const handleApplyPattern = async (recipeId: number, recipeName: string) => {
         const target = resolveTarget();
         const targetController = target.id;
-        if (!confirm(`Kirim dan terapkan '${recipeName}' langsung ke memori TN Controller?`)) {
-            return;
-        }
 
-        setApplyingId(recipeId);
-
-        // Jalur USB browser: tulis register langsung dari Chrome, tanpa lewat VPS.
+        // Jalur USB browser: ambil payload dulu agar preview nilai (TM0 dst)
+        // bisa ditampilkan di konfirmasi — user bisa cocokkan dengan ekspektasi.
         if (target.shared) {
+            setApplyingId(recipeId);
             try {
                 setScanMessage({ text: `Menulis '${recipeName}' via USB browser... ambil payload.`, type: 'info' });
                 const pay = (await axios.get(route('tn.recipes.device-payload', recipeId))).data;
+                const stepCount: number = pay.config?.[8] ?? 0;
+                const preview = Array.from({ length: Math.min(3, stepCount) }, (_, i) => {
+                    const sv = (pay.steps?.[i * 2] ?? 0) / 10;
+                    const tm = formatMmSs(pay.steps?.[i * 2 + 1] ?? 0);
+                    return `Step${i}: SV=${sv}, TM${i}=${tm}`;
+                }).join('\n');
+                if (!confirm(`Tulis '${recipeName}' (PTN.${pay.pattern_number}, ${stepCount} step) ke controller?\n${preview}${stepCount > 3 ? `\n... (+${stepCount - 3} step)` : ''}`)) {
+                    setScanMessage({ text: 'Penulisan dibatalkan.', type: 'error' });
+                    return;
+                }
+                // Controller harus STOP agar tulis pattern diterima hardware.
+                const runState = await modbusReadHoldingRegisters(target.shared.port, target.slave, 0, 1);
+                if (runState[0] === 0) {
+                    if (!confirm('Controller sedang RUNNING. Tulis pattern saat RUN bisa ditolak hardware. Lanjutkan?')) {
+                        setScanMessage({ text: 'Penulisan dibatalkan (controller RUNNING).', type: 'error' });
+                        return;
+                    }
+                }
+                const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
                 setScanMessage({ text: `Menulis PTN.${pay.pattern_number} via USB (pilih pattern)...`, type: 'info' });
                 await modbusWriteSingleRegister(target.shared.port, target.slave, 204, pay.pattern_number);
+                await wait(400); // beri waktu controller commit pilihan pattern
                 setScanMessage({ text: `Menulis konfigurasi pattern (200-208)...`, type: 'info' });
                 await modbusWriteMultipleRegisters(target.shared.port, target.slave, 200, pay.config);
+                await wait(400); // beri waktu controller commit config
                 setScanMessage({ text: `Menulis 20 step (209-248)...`, type: 'info' });
                 await modbusWriteMultipleRegisters(target.shared.port, target.slave, 209, pay.steps);
+                await wait(400);
+                // Verifikasi baca-balik: ACK saja tidak cukup, pastikan nilai nempel.
+                setScanMessage({ text: `Verifikasi baca-balik...`, type: 'info' });
+                const check = await verifyPatternWrite(target.shared.port, target.slave, pay);
+                if (!check.ok) {
+                    const first = check.mismatches.slice(0, 5)
+                        .map((m) => `${m.label}: ditulis ${m.wrote}, terbaca ${m.read}`)
+                        .join('; ');
+                    const more = check.mismatches.length > 5 ? ` (+${check.mismatches.length - 5} lagi)` : '';
+                    setScanMessage({
+                        text: `Tulis selesai tapi ${check.mismatches.length} nilai TIDAK cocok: ${first}${more}. Kemungkinan controller menolak (masih RUN?) atau timing kurang.`,
+                        type: 'error',
+                    });
+                    return;
+                }
                 const done = await axios.post(
                     route('tn.recipes.apply', { recipe: recipeId, tn: targetController || undefined }),
                     {},
                     { params: { browser_written: 1 } },
                 );
-                setScanMessage({ text: done.data.message || 'Pattern berhasil ditulis via USB browser!', type: 'success' });
+                setScanMessage({ text: `${done.data.message || 'Pattern berhasil ditulis via USB browser!'} (terverifikasi baca-balik cocok).`, type: 'success' });
             } catch (error: any) {
                 const msg = error.response?.data?.error || error.message || 'Gagal menulis pattern via USB browser.';
                 setScanMessage({ text: msg, type: 'error' });
@@ -71,6 +112,11 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
         }
 
         setScanMessage({ text: `Menulis parameter '${recipeName}' ke TN Controller via Modbus...`, type: 'info' });
+
+        if (!confirm(`Kirim dan terapkan '${recipeName}' langsung ke memori TN Controller?`)) {
+            return;
+        }
+        setApplyingId(recipeId);
 
         try {
             const response = await axios.post(route('tn.recipes.apply', { recipe: recipeId, tn: targetController || undefined }));
@@ -107,23 +153,56 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
                 const cur = await modbusReadHoldingRegisters(target.shared.port, target.slave, 204, 1);
                 const originalPattern = cur[0] ?? 0;
                 let saved = 0;
+                let overwritten = 0;
+                let skipped = 0;
+                const postScanSave = async (p: number, config: number[], steps: number[], onDup?: string) => {
+                    const res = await axios.post(route('tn.recipes.scan-save'), {
+                        tn_id: targetController,
+                        pattern_number: p,
+                        config,
+                        steps,
+                        ...(onDup ? { on_duplicate: onDup } : {}),
+                    });
+                    return res.data;
+                };
                 for (let p = 0; p < 10; p++) {
                     setScanMessage({ text: `Scan via USB: membaca pattern ${p}/9...`, type: 'info' });
                     await modbusWriteSingleRegister(target.shared.port, target.slave, 204, p);
                     const config = await modbusReadHoldingRegisters(target.shared.port, target.slave, 200, 9);
                     const steps = await modbusReadHoldingRegisters(target.shared.port, target.slave, 209, 40);
                     if ((config[8] ?? 0) > 0) {
-                        await axios.post(route('tn.recipes.scan-save'), {
-                            tn_id: targetController,
-                            pattern_number: p,
-                            config,
-                            steps,
-                        });
-                        saved++;
+                        const data = await postScanSave(p, config, steps);
+                        if (data.duplicate && data.existing) {
+                            // Popup identik: tunggu pilihan user (timpa / simpan baru / lewati)
+                            const choice = await new Promise<'overwrite' | 'create' | 'skip'>((resolve) => {
+                                setDupPrompt({
+                                    pattern: p,
+                                    existing: data.existing,
+                                    newSteps: config[8] ?? 0,
+                                    resolve,
+                                });
+                            });
+                            setDupPrompt(null);
+                            if (choice !== 'skip') {
+                                const data2 = await postScanSave(p, config, steps, choice);
+                                if (data2.updated) overwritten++;
+                                else saved++;
+                            } else {
+                                await postScanSave(p, config, steps, 'skip');
+                                skipped++;
+                            }
+                        } else if (data.updated) {
+                            overwritten++;
+                        } else {
+                            saved++;
+                        }
                     }
                 }
                 await modbusWriteSingleRegister(target.shared.port, target.slave, 204, originalPattern);
-                setScanMessage({ text: `Scan USB selesai: ${saved} pattern tersimpan.`, type: 'success' });
+                setScanMessage({
+                    text: `Scan USB selesai: ${saved} tersimpan${overwritten > 0 ? `, ${overwritten} ditimpa` : ''}${skipped > 0 ? `, ${skipped} dilewati` : ''}.`,
+                    type: 'success',
+                });
                 router.reload();
             } catch (error: any) {
                 const msg = error.response?.data?.message || error.response?.data?.error || error.message || 'Gagal memindai pattern via USB.';
@@ -284,6 +363,60 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
                     </div>
                 )}
             </div>
+
+            {/* Popup pattern identik: nama sama ditemukan saat scan */}
+            {dupPrompt && (
+                <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
+                    <div className="w-full max-w-md rounded-3xl bg-white p-7 shadow-2xl border border-slate-200">
+                        <div className="flex items-center gap-3">
+                            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 text-slate-950 text-xl font-black shadow-md">
+                                !
+                            </div>
+                            <div>
+                                <h2 className="text-lg font-black text-slate-900">Pattern identik ditemukan</h2>
+                                <p className="text-xs font-semibold text-slate-500">Nama yang sama sudah tersimpan di database.</p>
+                            </div>
+                        </div>
+                        <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs font-semibold text-slate-700 space-y-2">
+                            <div className="flex justify-between">
+                                <span className="text-slate-500">Nama</span>
+                                <span className="font-mono font-bold text-slate-900 text-right">{dupPrompt.existing.name}</span>
+                            </div>
+                            <div className="flex justify-between">
+                                <span className="text-slate-500">Tersimpan (ID #{dupPrompt.existing.id})</span>
+                                <span className="font-bold text-blue-700">{dupPrompt.existing.step_count} step</span>
+                            </div>
+                            <div className="flex justify-between">
+                                <span className="text-slate-500">Hasil scan baru (PTN.{dupPrompt.pattern})</span>
+                                <span className="font-bold text-amber-700">{dupPrompt.newSteps} step</span>
+                            </div>
+                        </div>
+                        <div className="mt-6 grid grid-cols-3 gap-2">
+                            <button
+                                type="button"
+                                onClick={() => dupPrompt.resolve('overwrite')}
+                                className="rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-yellow-300 hover:to-amber-400 px-3 py-2.5 text-xs font-black text-slate-950 shadow-md transition-all"
+                            >
+                                Timpa
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => dupPrompt.resolve('create')}
+                                className="rounded-xl bg-blue-600 hover:bg-blue-500 px-3 py-2.5 text-xs font-black text-white shadow-md transition-all"
+                            >
+                                Simpan Baru
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => dupPrompt.resolve('skip')}
+                                className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-3 py-2.5 text-xs font-black text-slate-700 transition-all"
+                            >
+                                Lewati
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </AuthenticatedLayout>
     );
 }

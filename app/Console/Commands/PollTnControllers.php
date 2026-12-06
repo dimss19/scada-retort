@@ -21,19 +21,34 @@ class PollTnControllers extends Command
         $interval = (int) $this->option('interval');
         $this->info("Starting TN Controller polling every {$interval} second(s)...");
 
+        // DB-failure backoff: jangan exit(1) saat DB down, cukup tunggu & coba lagi.
+        // Tanpa ini, systemd Restart=always akan restart tiap detik -> spam
+        // storage/logs/laravel.log (full stacktrace per gagal) + journal -> disk penuh.
+        $dbFailCount = 0;
+
         do {
             $start = microtime(true);
             $controllerOption = $this->option('controller');
-            $controllers = TnController::query()
-                ->when($controllerOption, function ($query, $val) {
-                    $query->where(function ($q) use ($val) {
-                        $q->where('id', $val)
-                          ->orWhere('slave_id', $val)
-                          ->orWhere('model_type', strtoupper($val))
-                          ->orWhere('name', 'like', "%{$val}%");
-                    });
-                })
-                ->get();
+            try {
+                $controllers = TnController::query()
+                    ->when($controllerOption, function ($query, $val) {
+                        $query->where(function ($q) use ($val) {
+                            $q->where('id', $val)
+                              ->orWhere('slave_id', $val)
+                              ->orWhere('model_type', strtoupper($val))
+                              ->orWhere('name', 'like', "%{$val}%");
+                        });
+                    })
+                    ->get();
+            } catch (\Throwable $e) {
+                $dbFailCount++;
+                // Pesan singkat ke stderr/journal saja, JANGAN Log::error stacktrace tiap detik.
+                $this->warn('DB unavailable, retrying in 5s (' . $dbFailCount . 'x): ' . substr($e->getMessage(), 0, 150));
+                sleep(5);
+                if ($this->option('once')) return self::FAILURE;
+                continue;
+            }
+            $dbFailCount = 0;
 
             if ($controllers->isEmpty()) {
                 $this->warn("No TN controllers found matching '{$controllerOption}'.");
@@ -42,8 +57,9 @@ class PollTnControllers extends Command
                 continue;
             }
 
-            $allResults = $modbus->readAllControllers($controllers);
-            $seenSlaves = [];
+            try {
+                $allResults = $modbus->readAllControllers($controllers);
+                $seenSlaves = [];
 
             if (!empty($allResults)) {
                 foreach ($allResults as $slaveId => $ctrlResult) {
@@ -135,14 +151,31 @@ class PollTnControllers extends Command
             foreach ($controllers as $controller) {
                 if (!in_array($controller->slave_id, $seenSlaves)) {
                     $wasOnline = $controller->is_online;
-                    $controller->update([
-                        'is_online' => false,
-                        'last_error' => 'No response from slave in batch poll.',
-                    ]);
+                    try {
+                        $controller->update([
+                            'is_online' => false,
+                            'last_error' => 'No response from slave in batch poll.',
+                        ]);
+                    } catch (\Throwable $e) {
+                        $this->warn('DB unavailable saat update offline, retry 5s.');
+                        sleep(5);
+                        if ($this->option('once')) return self::FAILURE;
+                        continue 2;
+                    }
                     if ($wasOnline) {
                         $this->warn("Controller {$controller->name} (slave {$controller->slave_id}) went offline: No data in batch response.");
                     }
                 }
+            }
+            } catch (\Illuminate\Database\QueryException | \PDOException $e) {
+                $this->warn('DB unavailable saat simpan reading, retry 5s: ' . substr($e->getMessage(), 0, 150));
+                sleep(5);
+                if ($this->option('once')) return self::FAILURE;
+                continue;
+            } catch (\Throwable $e) {
+                // Error non-DB (modbus dsb): jangan crash-loop, catat singkat lalu lanjut.
+                $this->warn('Poll error, lanjut: ' . substr($e->getMessage(), 0, 150));
+                sleep(1);
             }
 
             $elapsed = microtime(true) - $start;
