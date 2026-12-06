@@ -209,8 +209,24 @@ class TnMonitorController extends Controller
         $runStatus = array_key_exists('run_status', $validated) ? $normRun($validated['run_status']) : true;
         $autoManual = array_key_exists('auto_manual', $validated) ? $normMode($validated['auto_manual']) : false;
 
-        $prev = $tn->readings()->latest('id')->first();
         $now = now();
+        $heatingMv = $validated['heating_mv'] ?? 0;
+
+        $tn->update([
+            'is_online' => true,
+            'last_seen_at' => $now,
+            'last_error' => null,
+            'current_pv' => $validated['pv'],
+            'current_sv' => $validated['sv'] ?? $tn->current_sv,
+        ]);
+
+        // Data standby / tidak sedang direkam proses (heating_mv == 0 dan tidak ada history aktif)
+        // tidak disimpan ke tabel tn_readings di VPS.
+        if (!TnHistoryTracker::shouldRecord($tn, $heatingMv)) {
+            return response()->json(['success' => true, 'reading_id' => null]);
+        }
+
+        $prev = $tn->readings()->latest('id')->first();
 
         $nextAttributes = [
             'tn_controller_id' => $tn->id,
@@ -221,7 +237,7 @@ class TnMonitorController extends Controller
             'sv' => array_key_exists('sv', $validated) && $validated['sv'] !== null
                 ? $validated['sv']
                 : ($prev->sv ?? 0),
-            'heating_mv' => $validated['heating_mv'] ?? 0,
+            'heating_mv' => $heatingMv,
             'cooling_mv' => $validated['cooling_mv'] ?? 0,
             'run_status' => $runStatus,
             'auto_manual' => $autoManual,
@@ -244,17 +260,9 @@ class TnMonitorController extends Controller
 
         $reading = TnReading::create($nextAttributes);
 
-        $tn->update([
-            'is_online' => true,
-            'last_seen_at' => now(),
-            'last_error' => null,
-            'current_pv' => $validated['pv'],
-            'current_sv' => $validated['sv'] ?? $tn->current_sv,
-        ]);
-
         // Auto-history: proses dianggap selesai saat heating_mv kembali 0 —
         // history langsung ditutup + snapshot log tersimpan (sama spt poller).
-        TnHistoryTracker::track($tn, $validated['heating_mv'] ?? 0);
+        TnHistoryTracker::track($tn, $heatingMv);
 
         // Push real-time ke browser via Reverb (monitor update <300ms,
         // tanpa menunggu polling 1 detik). Kegagalan broadcast tidak

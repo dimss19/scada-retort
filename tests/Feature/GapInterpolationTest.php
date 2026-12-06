@@ -26,7 +26,7 @@ class GapInterpolationTest extends TestCase
                 'name' => 'TN Autonics',
                 'model_type' => 'TNL',
                 'control_model' => 'program',
-                'baudrate' => 115200,
+                'baudrate' => 9600,
                 'parity' => 'N',
                 'stopbits' => 2,
                 'communication' => 'RS485',
@@ -162,18 +162,38 @@ class GapInterpolationTest extends TestCase
         $this->assertSame(2, TnReading::where('tn_controller_id', $this->controller->id)->count());
     }
 
+    public function test_does_not_save_unrecorded_standby_data_to_vps(): void
+    {
+        $res = $this->actingAs($this->user)->postJson(route('tn.ingest-reading', $this->controller), [
+            'pv' => 318,
+            'decimal_point' => 1,
+            'sv' => 1210,
+            'heating_mv' => 0,
+            'run_status' => true,
+            'alarm_bits' => 0,
+        ]);
+
+        $res->assertOk()
+            ->assertExactJson(['success' => true, 'reading_id' => null]);
+
+        $this->assertSame(0, TnReading::where('tn_controller_id', $this->controller->id)->count());
+        $this->controller->refresh();
+        $this->assertTrue((bool) $this->controller->is_online);
+        $this->assertNotNull($this->controller->last_seen_at);
+    }
+
     public function test_does_not_interpolate_when_previous_reading_had_active_alarm(): void
     {
         $t0 = Carbon::parse('2026-12-06 10:00:10');
-        $this->seedReading($t0, ['pv' => 1300, 'alarm_bits' => 1]); // AL1 aktif sebelum putus
+        $this->seedReading($t0, ['pv' => 1300, 'heating_mv' => 500, 'alarm_bits' => 1]); // AL1 aktif sebelum putus
 
         Carbon::setTestNow($t0->copy()->addSeconds(3)); // hilang 2 detik
         $res = $this->actingAs($this->user)->postJson(route('tn.ingest-reading', $this->controller), [
             'pv' => 1280,
             'decimal_point' => 1,
             'sv' => 1210,
-            'heating_mv' => 0,
-            'run_status' => true,
+            'heating_mv' => 500,
+            'run_status' => false,
             'alarm_bits' => 0,
         ]);
         Carbon::setTestNow();
@@ -187,15 +207,15 @@ class GapInterpolationTest extends TestCase
     public function test_does_not_interpolate_when_new_reading_has_active_alarm(): void
     {
         $t0 = Carbon::parse('2026-12-06 10:00:10');
-        $this->seedReading($t0, ['pv' => 1210, 'alarm_bits' => 0]);
+        $this->seedReading($t0, ['pv' => 1210, 'heating_mv' => 500, 'alarm_bits' => 0]);
 
         Carbon::setTestNow($t0->copy()->addSeconds(3)); // hilang 2 detik, masuk lagi dengan AL2 menyala
         $res = $this->actingAs($this->user)->postJson(route('tn.ingest-reading', $this->controller), [
             'pv' => 1350,
             'decimal_point' => 1,
             'sv' => 1210,
-            'heating_mv' => 0,
-            'run_status' => true,
+            'heating_mv' => 500,
+            'run_status' => false,
             'alarm_bits' => 2, // AL2 aktif
         ]);
         Carbon::setTestNow();
@@ -209,14 +229,14 @@ class GapInterpolationTest extends TestCase
     public function test_does_not_interpolate_when_sensor_fault_occurs(): void
     {
         $t0 = Carbon::parse('2026-12-06 10:00:10');
-        $this->seedReading($t0, ['pv' => 1000, 'alarm_bits' => 0]);
+        $this->seedReading($t0, ['pv' => 1000, 'heating_mv' => 500, 'alarm_bits' => 0]);
 
         Carbon::setTestNow($t0->copy()->addSeconds(2)); // hilang 1 detik, sensor OPEN (31000)
         $res = $this->actingAs($this->user)->postJson(route('tn.ingest-reading', $this->controller), [
             'pv' => 31000,
             'decimal_point' => 1,
             'sv' => 1210,
-            'heating_mv' => 0,
+            'heating_mv' => 500,
             'run_status' => false,
             'alarm_bits' => 0,
         ]);

@@ -3,7 +3,7 @@
  *
  * Syarat: Chrome / Edge desktop, HTTPS atau localhost (web VPS https OK).
  * Cara kerja: navigator.serial.requestPort() menampilkan picker USB bawaan
- * Chrome, lalu frame Modbus RTU (115200 8-N-2) dikirim langsung dari browser.
+ * Chrome, lalu frame Modbus RTU (9600 8-N-2) dikirim langsung dari browser.
  *
  * Mendukung operasi yg dipakai SCADA ini:
  *  - test connection : FC04 read input register 1000 (PV)
@@ -17,18 +17,18 @@ export interface SerialSettings {
     parity?: 'none' | 'even' | 'odd';
 }
 
-export const DEFAULT_BAUD = 115200;
+export const DEFAULT_BAUD = 9600;
 export const LEGACY_DEFAULT_BAUD = 9600;
-/** Baudrate cadangan TN Autonics (14_Communication.md) jika unit tidak di 115200 maupun 9600. */
-const FALLBACK_SCAN_BAUDRATES = [9600, 38400, 57600, 19200];
+/** Baudrate cadangan TN Autonics (14_Communication.md) jika unit tidak di default 9600 bps. */
+const FALLBACK_SCAN_BAUDRATES = [115200, 38400, 57600, 19200];
 /** Holding register komunikasi TN Autonics (14_Communication.md: 400603 & 400606). */
 export const REG_COMM_BAUDRATE = 602; // 400603 (0x025A): 0=9600, 1=19200, 2=38400, 3=57600, 4=115200
 export const REG_COMM_RWT = 605; // 400606 (0x025D): Response Waiting Time 5..99 ms
 export const TN_BAUD_CODE_115200 = 4;
 export const TN_RWT_FAST_MS = 5;
-/** Jeda antar-frame Modbus RTU half-duplex: 4 ms di >=38400 bps (agar tembus 20 Hz), 30 ms di <=19200 bps (CH340 stabil). */
+/** Jeda antar-frame Modbus RTU half-duplex: 4 ms di >=38400 bps, 25 ms di <=19200 bps (stabil 10 Hz @ 9600 bps). */
 const INTER_FRAME_DELAY_FAST_MS = 4;
-const INTER_FRAME_DELAY_SLOW_MS = 30;
+const INTER_FRAME_DELAY_SLOW_MS = 25;
 /** Jeda stabilisasi driver USB-Serial (CH340/FTDI di Windows) saat close->open dan setelah open+DTR/RTS. */
 const PORT_CLOSE_SETTLE_MS = 150;
 const PORT_OPEN_SETTLE_MS = 100;
@@ -604,37 +604,30 @@ export interface ConnectScanResult {
 }
 
 /**
- * Scanning & auto-upgrade baudrate TN Autonics pada 1 port USB:
- *  1. Cek dulu di 115200 bps — jika merespons, langsung hubungkan.
- *  2. Jika tidak merespons di 115200 bps, cek di default pabrik 9600 bps.
- *  3. Jika terdeteksi di 9600 bps, ubah otomatis RSw.t (400606=5ms) & bPS (400603=4 -> 115200 bps),
- *     lalu buka ulang port di 115200 bps dan verifikasi.
- *  4. Jika unit terkunci (Communication Write = DIS.A) atau butuh restart power untuk pindah baudrate,
- *     tetap hubungkan di 9600 bps agar koneksi tidak putus.
+ * Scanning koneksi TN Autonics pada 1 port USB (default 9600 bps, read-only):
+ *  1. Cek langsung di default 9600 bps — jika merespons, langsung hubungkan tanpa mengubah register alat.
+ *  2. Jika tidak merespons di 9600 bps, cek baudrate TN lain (115200/38400/57600/19200) secara otomatis.
  */
 export async function connectAndEnsureMaxBaud(
     port: any,
     slaves: number[],
     onProgress?: (status: string) => void,
-    options?: { applyDelayMs?: number },
 ): Promise<ConnectScanResult> {
-    const applyDelayMs = options?.applyDelayMs ?? 300;
     let lastErr = '';
 
-    // 1. Coba langsung di 115200 bps (tanpa close+reopen dobel jika sudah terbuka di 115200)
-    onProgress?.('Mencoba koneksi di 115200 bps...');
+    // 1. Coba langsung di default 9600 bps (tanpa close+reopen dobel jika sudah terbuka di 9600)
+    onProgress?.('Mencoba koneksi di 9600 bps...');
     await ensurePortOpen(port, DEFAULT_BAUD, false);
     for (const slave of slaves) {
         try {
-            const { pv, dp } = await testModbusConnection(port, slave, 500);
+            const { pv, dp } = await testModbusConnection(port, slave, 1000);
             return { slave, pv, dp, baudRate: DEFAULT_BAUD, upgraded: false };
         } catch (e: any) {
             lastErr = e?.message || String(e);
         }
     }
 
-    // 2. Belum merespons di 115200 — cek default pabrik 9600 bps (dan baudrate TN lain jika perlu)
-    let foundLegacy: { slave: number; pv: number | null; dp: number; baud: number } | null = null;
+    // 2. Fallback read-only ke baudrate TN Autonics lain jika alat tidak di 9600 bps
     for (const scanBaud of FALLBACK_SCAN_BAUDRATES) {
         onProgress?.(`Mengecek koneksi di ${scanBaud} bps...`);
         await ensurePortOpen(port, scanBaud, true);
@@ -642,94 +635,16 @@ export async function connectAndEnsureMaxBaud(
         for (const slave of slaves) {
             try {
                 const { pv, dp } = await testModbusConnection(port, slave, scanTimeout);
-                foundLegacy = { slave, pv, dp, baud: scanBaud };
-                break;
+                return { slave, pv, dp, baudRate: scanBaud, upgraded: false };
             } catch (e: any) {
                 lastErr = e?.message || String(e);
             }
         }
-        if (foundLegacy) break;
     }
 
-    if (!foundLegacy) {
-        throw new Error(
-            `${lastErr || 'Controller tidak merespons'} (sudah dicoba 115200/9600/38400/57600/19200 bps, slave ${slaves.join('/')}).`,
-        );
-    }
-
-    // 3. Terdeteksi di baudrate lebih rendah (mis. default 9600 bps) -> ubah otomatis ke 115200 bps (+ RSw.t = 5 ms)
-    const { slave, pv: pvLegacy, dp: dpLegacy, baud: foundBaud } = foundLegacy;
-    onProgress?.(`Terdeteksi di ${foundBaud} bps (slave ${slave}). Mengubah otomatis ke 115200 bps...`);
-
-    // Turunkan Response Waiting Time ke 5 ms terlebih dahulu (tidak mengubah baudrate)
-    try {
-        await modbusWriteSingleRegister(port, slave, REG_COMM_RWT, TN_RWT_FAST_MS, 1000);
-    } catch {
-        // Opsional — tetap lanjut ubah baudrate
-    }
-
-    let writeRejectedMsg: string | null = null;
-    try {
-        await modbusWriteSingleRegister(port, slave, REG_COMM_BAUDRATE, TN_BAUD_CODE_115200, 1200);
-    } catch (e: any) {
-        const msg = String(e?.message || e);
-        // Exception Modbus (mis. 0x04 saat Communication Write = DIS.A) berarti unit menolak tulis
-        if (msg.toLowerCase().includes('modbus exception')) {
-            writeRejectedMsg =
-                `Unit TN Autonics menolak ubah baudrate (pastikan Communication Write = EN.A di menu COMM). Tetap terhubung di ${foundBaud} bps.`;
-        }
-        // Jika timeout/CRC, unit bisa jadi langsung pindah ke 115200 saat membalas ACK — lanjut verifikasi di 115200!
-    }
-
-    if (writeRejectedMsg) {
-        return {
-            slave,
-            pv: pvLegacy,
-            dp: dpLegacy,
-            baudRate: foundBaud,
-            upgraded: false,
-            warning: writeRejectedMsg,
-        };
-    }
-
-    // 4. Tunggu unit menerapkan baudrate baru, lalu buka ulang port di 115200 bps & verifikasi
-    if (applyDelayMs > 0) await sleep(applyDelayMs);
-    onProgress?.('Memverifikasi koneksi di 115200 bps...');
-    await ensurePortOpen(port, DEFAULT_BAUD, true);
-
-    for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-            const verified = await testModbusConnection(port, slave, 800);
-            return {
-                slave,
-                pv: verified.pv,
-                dp: verified.dp,
-                baudRate: DEFAULT_BAUD,
-                upgraded: true,
-            };
-        } catch {
-            if (attempt === 0 && applyDelayMs > 0) await sleep(applyDelayMs);
-        }
-    }
-
-    // 5. Jika belum merespons di 115200 (mis. unit butuh restart power), fallback aman ke baudrate asal
-    await ensurePortOpen(port, foundBaud, true);
-    try {
-        const fallback = await testModbusConnection(port, slave, 1000);
-        return {
-            slave,
-            pv: fallback.pv,
-            dp: fallback.dp,
-            baudRate: foundBaud,
-            upgraded: false,
-            warning:
-                `Perintah ubah ke 115200 bps sudah dikirim, tetapi unit masih aktif di ${foundBaud} bps (kemungkinan butuh restart power TN Autonics). Sementara terhubung di ${foundBaud} bps.`,
-        };
-    } catch {
-        throw new Error(
-            'Baudrate diubah ke 115200 bps namun verifikasi gagal. Coba matikan lalu nyalakan ulang TN Autonics dan klik Pilih USB lagi.',
-        );
-    }
+    throw new Error(
+        `${lastErr || 'Controller tidak merespons'} (sudah dicoba 9600/115200/38400/57600/19200 bps, slave ${slaves.join('/')}).`,
+    );
 }
 
 /** Scan daftar port browser: cek 115200 bps dulu, jika masih 9600 bps otomatis ubah ke 115200 bps. */
@@ -880,19 +795,21 @@ export interface BrowserLoggerOptions {
     getConnection: () => { port: any; slave: number } | null;
     /** Alias lama untuk logIntervalMs (interval pencatatan ke VPS, default 1000ms = 1 data/detik). */
     intervalMs?: number;
-    /** Interval pembacaan serial dari TN Autonics (default 50ms = 20 data/detik). */
+    /** Interval pembacaan serial dari TN Autonics (default 100ms = 10 data/detik). */
     readIntervalMs?: number;
     /** Interval pencatatan data terbaru ke VPS (default 1000ms = 1 data/detik). */
     logIntervalMs?: number;
-    /** Tiap berapa tick baca penuh 27 register (default tiap 20 tick ≈ 1 detik). */
+    /** Tiap berapa tick baca penuh 27 register (default tiap 10 tick ≈ 1 detik). */
     fullEveryNTicks?: number;
-    /** Timeout baca cepat/full Modbus — fail fast agar jadwal 20 Hz terjaga. */
+    /** Jika true (default), data standby/tidak terecord (heating_mv == 0) TIDAK dikirim/disimpan ke VPS. */
+    onlyLogWhenRecording?: boolean;
+    /** Timeout baca cepat/full Modbus. */
     fastTimeoutMs?: number;
     fullTimeoutMs?: number;
     csrfToken?: string;
     onTick?: (info: { count: number; pv: number; decimalPoint: number }) => void;
-    /** Dipanggil setiap baca serial BERHASIL (sebelum upload) — membawa data terbaru & laju baca aktual (Hz). */
-    onRead?: (info: { sample: TnFast & Partial<TnTelemetry>; readHz: number }) => void;
+    /** Dipanggil setiap baca serial BERHASIL (sebelum upload) — membawa data terbaru, laju baca aktual (Hz), & status record. */
+    onRead?: (info: { sample: TnFast & Partial<TnTelemetry>; readHz: number; recording: boolean }) => void;
     onError?: (message: string, consecutiveFailures: number) => void;
     /** Dipanggil ketika handle port tampak mati/tersenggol sehingga host perlu auto-reconnect ke USB yg sama. */
     onLost?: (reason: string) => void;
@@ -918,21 +835,22 @@ function postWithTimeout(url: string, body: unknown, csrfToken: string | undefin
 }
 
 /**
- * Loop pembacaan USB berkecepatan tinggi + pencatatan terpisah ke VPS:
- *  - Baca USB tiap `readIntervalMs` (default 50ms = 20 data/detik) untuk live display;
+ * Loop pembacaan USB 10 Hz + pencatatan 1 detik terpisah ke VPS:
+ *  - Baca USB tiap `readIntervalMs` (default 100ms = 10 data/detik) untuk live display;
  *    baca RINGAN (8 register) tiap tick, baca PENUH (27 register) tiap N tick (~1 detik).
  *  - Catat ke VPS tiap `logIntervalMs` (default 1000ms = 1 data/detik) dengan mengambil
- *    DATA TERBARU yang berhasil dibaca dalam detik tersebut.
+ *    DATA TERBARU yang berhasil dibaca — HANYA saat proses sedang terekam (`heating_mv > 0`)
+ *    plus 1x data penutup saat `heating_mv` turun kembali ke 0 (data standby tidak disimpan ke VPS).
  *  - Upload jalan di antre FIFO terpisah — jaringan lambat/putus TIDAK menunda pembacaan USB.
- *  - Setelah 3 gagal beruntun, port ditutup + dibuka ulang otomatis.
  * Kembalikan fungsi stop().
  */
 export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
-    const readIntervalMs = Math.max(20, options.readIntervalMs ?? 50);
+    const readIntervalMs = Math.max(20, options.readIntervalMs ?? 100);
     const logIntervalMs = Math.max(100, options.logIntervalMs ?? options.intervalMs ?? 1000);
     const fullEvery = Math.max(1, options.fullEveryNTicks ?? Math.max(1, Math.round(logIntervalMs / readIntervalMs)));
-    const fastTimeout = options.fastTimeoutMs ?? 300;
-    const fullTimeout = options.fullTimeoutMs ?? 800;
+    const onlyLogWhenRecording = options.onlyLogWhenRecording ?? true;
+    const fastTimeout = options.fastTimeoutMs ?? 500;
+    const fullTimeout = options.fullTimeoutMs ?? 1000;
     let stopped = false;
     let lostTriggered = false;
     let count = 0; // data yg berhasil terkirim ke VPS
@@ -945,7 +863,8 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
     let latestFullMeta: Partial<TnTelemetry> = {};
     let latestSample: (TnFast & Partial<TnTelemetry>) | null = null;
     let hasPendingSample = false;
-    let firstLogged = false;
+    let wasRecording = false;
+    let firstRecordingLogged = false;
     const readTimestamps: number[] = [];
 
     // --- Antre upload FIFO (terpisah dari jadwal baca) ---
@@ -998,6 +917,19 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
     const flushLatestToLog = () => {
         if (stopped || !hasPendingSample || !latestSample) return;
         hasPendingSample = false;
+        const isRecording = (latestSample.heating_mv ?? 0) > 0;
+        if (onlyLogWhenRecording) {
+            if (isRecording) {
+                wasRecording = true;
+                enqueue({ ...latestSample });
+            } else if (wasRecording) {
+                // Kirim tepat 1x data penutup saat heating_mv turun ke 0 agar history ditutup + snapshot tersimpan
+                wasRecording = false;
+                firstRecordingLogged = false;
+                enqueue({ ...latestSample });
+            }
+            return;
+        }
         enqueue({ ...latestSample });
     };
 
@@ -1042,11 +974,16 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
                     readTimestamps.shift();
                 }
 
-                options.onRead?.({ sample: { ...latestSample }, readHz: readTimestamps.length });
+                const isRecordingNow = (latestSample.heating_mv ?? 0) > 0;
+                options.onRead?.({
+                    sample: { ...latestSample },
+                    readHz: readTimestamps.length,
+                    recording: isRecordingNow,
+                });
 
-                // Catat langsung pembacaan pertama agar data awal langsung muncul tanpa menunggu 1 detik penuh.
-                if (!firstLogged) {
-                    firstLogged = true;
+                // Catat langsung pembacaan pertama saat proses mulai merekam (tanpa menunggu 1 detik penuh).
+                if (!firstRecordingLogged && (!onlyLogWhenRecording || isRecordingNow)) {
+                    firstRecordingLogged = true;
                     flushLatestToLog();
                 }
             }
@@ -1188,6 +1125,8 @@ export interface BrowserLogStats {
     active: boolean;
     /** True saat USB tersenggol/terputus dan host sedang menyambung ulang otomatis ke USB yg sama. */
     reconnecting: boolean;
+    /** True saat proses retort sedang terekam ke VPS (heating_mv > 0); false saat standby. */
+    recording: boolean;
     count: number;
     /** PV mentah (INT16 raw register). Diskalakan dengan decimalPoint. */
     pv: number | null;
@@ -1195,9 +1134,9 @@ export interface BrowserLogStats {
     decimalPoint: number;
     /** Kecepatan baca serial aktual (jumlah pembacaan sukses dalam 1 detik terakhir). */
     readHz: number;
-    /** Baudrate serial aktif (default 115200 bps). */
+    /** Baudrate serial aktif (default 9600 bps). */
     baudRate: number;
-    /** Data pembacaan USB terbaru (diperbarui ~20 Hz untuk live display monitor). */
+    /** Data pembacaan USB terbaru (diperbarui ~10 Hz untuk live display monitor). */
     latestSample: (TnFast & Partial<TnTelemetry>) | null;
     /** Waktu baca serial terakhir yg BERHASIL (ms epoch). null = belum pernah. */
     lastReadAt: number | null;
@@ -1208,6 +1147,7 @@ export interface BrowserLogStats {
 let logStats: BrowserLogStats = {
     active: false,
     reconnecting: false,
+    recording: false,
     count: 0,
     pv: null,
     decimalPoint: 0,

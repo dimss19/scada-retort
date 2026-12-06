@@ -17,13 +17,51 @@ use Illuminate\Support\Facades\Cache;
  *  - heating_mv > 0 dan belum ada history aktif  -> buka history baru.
  *  - heating_mv == 0 dan ada history aktif       -> tutup: isi end_time +
  *    snapshot seluruh reading dalam rentang tsb, lalu lepas kunci cache.
+ *  - heating_mv == 0 dan tidak ada history aktif -> standby (tidak disimpan ke tn_readings).
  */
 class TnHistoryTracker
 {
+    public static function cacheKey(int $controllerId): string
+    {
+        return "tn_active_history_{$controllerId}";
+    }
+
+    public static function activeHistoryId(TnController $controller): ?int
+    {
+        $cacheKey = self::cacheKey($controller->id);
+        $cachedId = Cache::get($cacheKey);
+        if ($cachedId) {
+            return (int) $cachedId;
+        }
+
+        $open = TnProcessHistory::where('tn_controller_id', $controller->id)
+            ->whereNull('end_time')
+            ->latest('id')
+            ->first();
+
+        if ($open) {
+            Cache::forever($cacheKey, $open->id);
+            return (int) $open->id;
+        }
+
+        return null;
+    }
+
+    public static function hasActiveHistory(TnController $controller): bool
+    {
+        return self::activeHistoryId($controller) !== null;
+    }
+
+    /** True jika data termasuk proses yang sedang direkam (atau tick penutup history aktif). */
+    public static function shouldRecord(TnController $controller, int|float $heatingMv): bool
+    {
+        return ((float) $heatingMv) > 0 || self::hasActiveHistory($controller);
+    }
+
     public static function track(TnController $controller, int|float $heatingMv): void
     {
-        $cacheKey = "tn_active_history_{$controller->id}";
-        $activeHistoryId = Cache::get($cacheKey);
+        $cacheKey = self::cacheKey($controller->id);
+        $activeHistoryId = self::activeHistoryId($controller);
 
         if ($heatingMv > 0 && !$activeHistoryId) {
             $history = TnProcessHistory::create([

@@ -252,7 +252,7 @@ export class WebSerialModbusDriver {
     /**
      * Connect to the selected or provided serial port
      */
-    public async connect(selectedPort?: any, config: ModbusPortConfig = { baudRate: 115200 }): Promise<void> {
+    public async connect(selectedPort?: any, config: ModbusPortConfig = { baudRate: 9600 }): Promise<void> {
         this.onStatusChange?.('connecting', 'Membuka koneksi serial...');
 
         try {
@@ -264,16 +264,16 @@ export class WebSerialModbusDriver {
                 throw new Error('Tidak ada port serial yang dipilih.');
             }
 
-            // Open port with 115200 baud (max TN Autonics: 14_Communication.md), 8 data bits, 2 stop bits, no parity
+            // Open port with 9600 baud (default TN Autonics: 14_Communication.md), 8 data bits, 2 stop bits, no parity
             await this.port.open({
-                baudRate: config.baudRate || 115200,
+                baudRate: config.baudRate || 9600,
                 dataBits: config.dataBits || 8,
                 stopBits: config.stopBits || 2,
                 parity: config.parity || 'none',
                 bufferSize: 1024,
             });
 
-            this.onStatusChange?.('connected', `Terhubung ke USB Serial (${config.baudRate || 115200} bps)`);
+            this.onStatusChange?.('connected', `Terhubung ke USB Serial (${config.baudRate || 9600} bps)`);
         } catch (err: any) {
             this.port = null;
             const msg = err?.message || 'Gagal membuka port serial.';

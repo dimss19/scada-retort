@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     DEFAULT_BAUD,
-    LEGACY_DEFAULT_BAUD,
-    REG_COMM_BAUDRATE,
-    REG_COMM_RWT,
-    TN_BAUD_CODE_115200,
-    TN_RWT_FAST_MS,
     connectAndEnsureMaxBaud,
     crc16Modbus,
     ensurePortOpen,
@@ -85,131 +80,105 @@ function createMockSerialPort(onRequest: (req: Uint8Array, openBaud: number) => 
     return port;
 }
 
-describe('webSerialModbus 115200 bps, auto-upgrade & 20 Hz read / 1 Hz latest log', () => {
+describe('webSerialModbus default 9600 bps, 10 Hz read & record-only 1 Hz log', () => {
     afterEach(() => {
         vi.restoreAllMocks();
     });
 
-    it('opens USB serial port at maximum 115200 bps 8-N-2 by default', async () => {
-        expect(DEFAULT_BAUD).toBe(115200);
+    it('opens USB serial port at default 9600 bps 8-N-2', async () => {
+        expect(DEFAULT_BAUD).toBe(9600);
         const port = createMockSerialPort(() => new Uint8Array());
         await ensurePortOpen(port);
         expect(port.getOpenedConfig()).toMatchObject({
-            baudRate: 115200,
+            baudRate: 9600,
             dataBits: 8,
             stopBits: 2,
             parity: 'none',
         });
     });
 
-    it('connects directly when TN Autonics is already at 115200 bps without writing comm registers', async () => {
+    it('connects directly at default 9600 bps without modifying device communication registers', async () => {
         const writes: Array<{ addr: number; val: number }> = [];
         const port = createMockSerialPort((req, openBaud) => {
-            if (openBaud !== 115200) return null;
+            if (openBaud !== 9600) return null;
             const fc = req[1];
             if (fc === 0x06) {
                 writes.push({ addr: (req[2] << 8) | req[3], val: (req[4] << 8) | req[5] });
                 return req;
             }
             if (fc === 0x04) {
-                return buildInputResp(req[0], [1210, 1]);
+                return buildInputResp(req[0], [318, 1]);
             }
             return null;
         });
 
-        const res = await connectAndEnsureMaxBaud(port, [1], undefined, { applyDelayMs: 5 });
+        const res = await connectAndEnsureMaxBaud(port, [3]);
         expect(res).toMatchObject({
-            slave: 1,
-            pv: 121.0,
+            slave: 3,
+            pv: 31.8,
             dp: 1,
-            baudRate: 115200,
+            baudRate: 9600,
             upgraded: false,
         });
         expect(writes).toHaveLength(0);
     });
 
-    it('detects default 9600 bps, auto-upgrades TN Autonics to 115200 bps + 5 ms RSw.t, and reconnects at 115200 bps', async () => {
-        let deviceBaud = LEGACY_DEFAULT_BAUD;
-        const writes: Array<{ addr: number; val: number; baud: number }> = [];
-
-        const port = createMockSerialPort((req, openBaud) => {
-            if (openBaud !== deviceBaud) return null;
-            const fc = req[1];
+    it('reads live when standby (heating_mv = 0) without posting unrecorded data to VPS', async () => {
+        const port = createMockSerialPort((req) => {
             const slave = req[0];
-            if (fc === 0x04) {
-                return buildInputResp(slave, [285, 1]);
-            }
-            if (fc === 0x06) {
-                const addr = (req[2] << 8) | req[3];
-                const val = (req[4] << 8) | req[5];
-                writes.push({ addr, val, baud: openBaud });
-                if (addr === REG_COMM_BAUDRATE && val === TN_BAUD_CODE_115200) {
-                    deviceBaud = DEFAULT_BAUD;
-                }
-                return req;
-            }
-            return null;
+            const count = (req[4] << 8) | req[5];
+            const regs = new Array(count).fill(0);
+            regs[0] = 318; // 31.8 °C
+            regs[1] = 1;
+            regs[3] = 1210;
+            regs[4] = 0; // heating_mv = 0 (STANDBY / tidak terecord)
+            regs[7] = 1 << 8; // STOP
+            return buildInputResp(slave, regs);
         });
 
-        const res = await connectAndEnsureMaxBaud(port, [3], undefined, { applyDelayMs: 5 });
-        expect(res).toMatchObject({
-            slave: 3,
-            pv: 28.5,
-            dp: 1,
-            baudRate: 115200,
-            upgraded: true,
+        const postedBodies: any[] = [];
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url: any, init: any) => {
+            postedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
         });
-        expect(writes).toEqual([
-            { addr: REG_COMM_RWT, val: TN_RWT_FAST_MS, baud: 9600 },
-            { addr: REG_COMM_BAUDRATE, val: TN_BAUD_CODE_115200, baud: 9600 },
-        ]);
-        expect(port.getOpenedConfig().baudRate).toBe(115200);
+
+        let readCount = 0;
+        const stop = startBrowserLogging({
+            postUrl: '/tn/1/ingest-reading',
+            getConnection: () => ({ port, slave: 1 }),
+            readIntervalMs: 40,
+            logIntervalMs: 120,
+            onlyLogWhenRecording: true,
+            onRead: () => {
+                readCount++;
+            },
+        });
+
+        await new Promise((r) => setTimeout(r, 320));
+        stop();
+        await new Promise((r) => setTimeout(r, 30));
+
+        expect(readCount).toBeGreaterThanOrEqual(2);
+        expect(postedBodies).toHaveLength(0);
     });
 
-    it('falls back safely to 9600 bps when TN Autonics rejects comm write (Communication Write DIS.A)', async () => {
-        const port = createMockSerialPort((req, openBaud) => {
-            if (openBaud !== 9600) return null;
-            const fc = req[1];
-            const slave = req[0];
-            if (fc === 0x04) {
-                return buildInputResp(slave, [300, 1]);
-            }
-            if (fc === 0x06) {
-                // Exception 0x04 (SLAVE DEVICE FAILURE per 14_Communication.md)
-                return buildFrame([slave, 0x86, 0x04]);
-            }
-            return null;
-        });
-
-        const res = await connectAndEnsureMaxBaud(port, [1], undefined, { applyDelayMs: 5 });
-        expect(res).toMatchObject({
-            slave: 1,
-            pv: 30.0,
-            dp: 1,
-            baudRate: 9600,
-            upgraded: false,
-        });
-        expect(res.warning).toContain('Communication Write');
-        expect(port.getOpenedConfig().baudRate).toBe(9600);
-    });
-
-    it('reads at high speed (~20 Hz) and logs only the latest reading per log interval', async () => {
-        let pvCounter = 1000; // 100.0 °C (dp=1)
+    it('reads at high speed (~10 Hz) and logs only the latest reading per log interval while recording', async () => {
+        let pvCounter = 1000;
         const port = createMockSerialPort((req) => {
             const slave = req[0];
             const count = (req[4] << 8) | req[5];
             pvCounter += 1;
             const regs = new Array(count).fill(0);
-            regs[0] = pvCounter; // PV
-            regs[1] = 1; // decimal_point = 1
-            regs[3] = 1210; // SV = 121.0
-            regs[4] = 500; // heating_mv = 50.0%
+            regs[0] = pvCounter;
+            regs[1] = 1;
+            regs[3] = 1210;
+            regs[4] = 500; // heating_mv > 0 (RECORDING)
             regs[7] = 1 << 4; // OUT1 ON, RUN
             if (count >= 24) {
-                regs[19] = 2; // pattern_current
-                regs[20] = 3; // step_current
-                regs[21] = 120; // process_time
-                regs[23] = 345; // rest_time
+                regs[19] = 2;
+                regs[20] = 3;
+                regs[21] = 120;
+                regs[23] = 345;
             }
             return buildInputResp(slave, regs);
         });
@@ -226,16 +195,17 @@ describe('webSerialModbus 115200 bps, auto-upgrade & 20 Hz read / 1 Hz latest lo
         const stop = startBrowserLogging({
             postUrl: '/tn/1/ingest-reading',
             getConnection: () => ({ port, slave: 1 }),
-            readIntervalMs: 25,
-            logIntervalMs: 180,
-            fullEveryNTicks: 20,
+            readIntervalMs: 40,
+            logIntervalMs: 220,
+            fullEveryNTicks: 10,
+            onlyLogWhenRecording: true,
             onRead: ({ sample }) => {
                 readCount++;
                 lastSeenPv = sample.pv;
             },
         });
 
-        await new Promise((r) => setTimeout(r, 260));
+        await new Promise((r) => setTimeout(r, 420));
         stop();
         await new Promise((r) => setTimeout(r, 30));
 
@@ -262,7 +232,7 @@ describe('webSerialModbus 115200 bps, auto-upgrade & 20 Hz read / 1 Hz latest lo
         });
 
         expect(matched).toHaveLength(2);
-        expect(matched[0]).toBe(sameUsbB); // prioritizes previous index
+        expect(matched[0]).toBe(sameUsbB);
         expect(matched[1]).toBe(sameUsbA);
         expect(matched).not.toContain(otherUsb);
     });

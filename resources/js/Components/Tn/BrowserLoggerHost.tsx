@@ -279,6 +279,7 @@ export default function BrowserLoggerHost() {
                         setBrowserLogStats({
                             active: false,
                             reconnecting: false,
+                            recording: false,
                             pv: null,
                             decimalPoint: 0,
                             readHz: 0,
@@ -298,7 +299,6 @@ export default function BrowserLoggerHost() {
                 acquireWakeLock();
 
                 const activeBaud = cur.baudRate ?? getPortBaudRate(cur.port);
-                const isFastBaud = activeBaud >= 38400;
                 const csrf = (document.querySelector('meta[name="csrf-token"]') as any)?.content || '';
                 const prevStats = getBrowserLogStats();
                 const keepCount = prevStats.controllerId === cur.controllerId ? prevStats.count : 0;
@@ -306,6 +306,7 @@ export default function BrowserLoggerHost() {
                 setBrowserLogStats({
                     active: true,
                     reconnecting: false,
+                    recording: false,
                     count: keepCount,
                     pv: prevStats.controllerId === cur.controllerId ? prevStats.pv : null,
                     decimalPoint: prevStats.controllerId === cur.controllerId ? prevStats.decimalPoint : 0,
@@ -323,9 +324,10 @@ export default function BrowserLoggerHost() {
                         const c = getSharedBrowserConnection();
                         return c ? { port: c.port, slave: c.slave } : null;
                     },
-                    readIntervalMs: isFastBaud ? 50 : 100,
+                    readIntervalMs: 100,
                     logIntervalMs: 1000,
-                    fullEveryNTicks: isFastBaud ? 20 : 10,
+                    fullEveryNTicks: 10,
+                    onlyLogWhenRecording: true,
                     csrfToken: csrf,
                     onTick: ({ count }) => {
                         // Hanya update stats — JANGAN setShared* di sini
@@ -338,10 +340,11 @@ export default function BrowserLoggerHost() {
                             controllerId: cur.controllerId,
                         });
                     },
-                    onRead: ({ sample, readHz }) => {
+                    onRead: ({ sample, readHz, recording }) => {
                         setBrowserLogStats({
                             active: true,
                             reconnecting: false,
+                            recording,
                             pv: sample.pv,
                             decimalPoint: sample.decimal_point ?? 0,
                             readHz,

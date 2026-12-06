@@ -79,14 +79,29 @@ class PollTnControllers extends Command
                         // INT16 signed decode (04_Input_Register.md): nilai negatif & LLLL (-30000)
                         $toInt16 = static fn (int $v): int => $v >= 32768 ? $v - 65536 : $v;
 
-                        $prev = $controller->readings()->latest('id')->first();
                         $now = Carbon::now();
+                        $heatingMv = $data[4] ?? 0;
+
+                        $controller->update([
+                            'is_online' => true,
+                            'last_seen_at' => $now,
+                            'last_error' => null,
+                            'current_pv' => $toInt16((int) $data[0]),
+                            'current_sv' => $toInt16((int) $data[3]),
+                        ]);
+
+                        // Data standby / tidak terekam proses tidak disimpan ke tn_readings
+                        if (!TnHistoryTracker::shouldRecord($controller, $heatingMv)) {
+                            continue;
+                        }
+
+                        $prev = $controller->readings()->latest('id')->first();
                         $nextAttributes = [
                             'tn_controller_id' => $controller->id,
                             'pv' => $toInt16((int) $data[0]),
                             'decimal_point' => $data[1],
                             'sv' => $toInt16((int) $data[3]),
-                            'heating_mv' => $data[4],
+                            'heating_mv' => $heatingMv,
                             'cooling_mv' => $data[5],
                             'run_status' => $statusFlags['run_status'],
                             'auto_manual' => $statusFlags['auto_manual'],
@@ -109,14 +124,7 @@ class PollTnControllers extends Command
                         $reading = TnReading::create($nextAttributes);
 
                         // Backend History Tracking (dibagi dgn ingest browser)
-                        TnHistoryTracker::track($controller, $data[4] ?? 0);
-
-                        $wasOnline = $controller->is_online;
-                        $controller->update([
-                            'is_online' => true,
-                            'last_seen_at' => Carbon::now(),
-                            'last_error' => null,
-                        ]);
+                        TnHistoryTracker::track($controller, $heatingMv);
 
                         static $isReverbAlive = null;
                         static $lastReverbCheck = 0;

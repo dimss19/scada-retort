@@ -35,7 +35,7 @@ CONFIG_FILE = os.path.join(BASE_DIR, "agent_config.json")
 AGENT_VERSION = "1.0.0"
 
 DEFAULTS = {
-    "baud": 115200,
+    "baud": 9600,
     "parity": "N",
     "stopbits": 2,
     "timeout": 1.0,

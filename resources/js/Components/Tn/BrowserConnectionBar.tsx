@@ -198,7 +198,9 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                         {shared.label}
                         {health === 'live' && (
                             <span className="ml-2 text-emerald-700">
-                                ● BACA {stats.readHz} Hz · LOG {stats.count} data (1 detik) · {stats.baudRate} bps
+                                {stats.recording
+                                    ? `● BACA ${stats.readHz} Hz · LOG ${stats.count} data (1 detik) · ${stats.baudRate} bps`
+                                    : `● BACA ${stats.readHz} Hz · STANDBY · ${stats.baudRate} bps`}
                             </span>
                         )}
                         {health === 'reconnecting' && (

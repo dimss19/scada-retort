@@ -104,7 +104,7 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
                                 <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-5 space-y-3.5">
                                     <div className="flex items-center justify-between border-b border-slate-200/70 pb-3">
                                         <span className="text-xs font-semibold text-slate-500">Protokol Serial</span>
-                                        <span className="text-xs font-mono font-bold text-blue-700">Modbus RTU (Baudrate 115200)</span>
+                                        <span className="text-xs font-mono font-bold text-blue-700">Modbus RTU (Baudrate 9600)</span>
                                     </div>
                                     <div className="flex items-center justify-between border-b border-slate-200/70 pb-3">
                                         <span className="text-xs font-semibold text-slate-500">Serial Port</span>
