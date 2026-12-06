@@ -138,7 +138,7 @@ export default function BrowserLoggerHost() {
                     stopRef.current = null;
                     activePortRef.current = null;
                     releaseWakeLock();
-                    setBrowserLogStats({ active: false, pv: null, lastReadAt: null, controllerId: null });
+                    setBrowserLogStats({ active: false, pv: null, decimalPoint: 0, lastReadAt: null, controllerId: null });
                     return;
                 }
                 if (cur.port === activePortRef.current) return; // loop sudah jalan
@@ -146,7 +146,7 @@ export default function BrowserLoggerHost() {
                 activePortRef.current = cur.port;
                 acquireWakeLock();
                 const csrf = (document.querySelector('meta[name="csrf-token"]') as any)?.content || '';
-                setBrowserLogStats({ active: true, count: 0, pv: null, lastReadAt: null, lastError: null, controllerId: cur.controllerId });
+                setBrowserLogStats({ active: true, count: 0, pv: null, decimalPoint: 0, lastReadAt: null, lastError: null, controllerId: cur.controllerId });
                 const stop = startBrowserLogging({
                     postUrl: route('tn.ingest-reading', cur.controllerId),
                     getConnection: () => {
@@ -155,10 +155,10 @@ export default function BrowserLoggerHost() {
                     },
                     intervalMs: 1000,
                     csrfToken: csrf,
-                    onTick: ({ count, pv }) => {
+                    onTick: ({ count, pv, decimalPoint }) => {
                         // Hanya update stats — JANGAN setShared* di sini
                         // agar tidak memicu subscriber & melahirkan loop baru.
-                        setBrowserLogStats({ active: true, count, pv, lastError: null, controllerId: cur.controllerId });
+                        setBrowserLogStats({ active: true, count, pv, decimalPoint, lastError: null, controllerId: cur.controllerId });
                     },
                     onRead: () => {
                         setBrowserLogStats({ lastReadAt: Date.now() });

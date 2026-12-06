@@ -294,6 +294,22 @@ async function transactOnce(port: any, frame: Uint8Array, expectedLen: number, t
     return resp;
 }
 
+/** Konversi register 16-bit unsigned ke INT16 bertanda (04_Input_Register.md). */
+export function toInt16(u16: number): number {
+    const v = u16 & 0xffff;
+    return v >= 0x8000 ? v - 0x10000 : v;
+}
+
+export function isSensorFaultRaw(rawInt16: number): boolean {
+    return rawInt16 === 31000 || rawInt16 === 30000 || rawInt16 === -30000;
+}
+
+export function scalePvByDp(rawInt16: number, dp: number): number | null {
+    if (isSensorFaultRaw(rawInt16)) return null;
+    const safeDp = Math.max(0, Math.min(3, Math.floor(dp || 0)));
+    return rawInt16 / Math.pow(10, safeDp);
+}
+
 // ---------- Modbus operations ----------
 export async function modbusReadInputRegisters(port: any, slave: number, addr: number, count: number, timeoutMs = 1200): Promise<number[]> {
     const frame = buildReadInputFrame(slave, addr, count);
@@ -310,13 +326,17 @@ export async function modbusReadInputRegisters(port: any, slave: number, addr: n
 export async function modbusWriteSingleRegister(port: any, slave: number, addr: number, value: number, timeoutMs = 1500): Promise<void> {
     const frame = buildWriteSingleRegisterFrame(slave, addr, value);
     const resp = await transact(port, frame, 8, timeoutMs);
+    if (resp[0] !== (slave & 0xff)) throw new Error('Slave ID respons FC06 tidak cocok.');
     if (resp[1] === 0x86) throw new Error(`Modbus exception 0x${resp[2].toString(16)} saat tulis register.`);
+    if (resp[1] !== 0x06) throw new Error('Fungsi respons FC06 tak terduga.');
 }
 
 export async function modbusWriteSingleCoil(port: any, slave: number, addr: number, on: boolean, timeoutMs = 1500): Promise<void> {
     const frame = buildWriteSingleCoilFrame(slave, addr, on);
     const resp = await transact(port, frame, 8, timeoutMs);
+    if (resp[0] !== (slave & 0xff)) throw new Error('Slave ID respons FC05 tidak cocok.');
     if (resp[1] === 0x85) throw new Error(`Modbus exception 0x${resp[2].toString(16)} saat tulis coil.`);
+    if (resp[1] !== 0x05) throw new Error('Fungsi respons FC05 tak terduga.');
 }
 
 /** FC03: baca holding register (dipakai baca konfigurasi pattern 200/209). */
@@ -395,10 +415,12 @@ export function formatMmSs(val: number): string {
     return `${mm}:${ss.toString().padStart(2, '0')}`;
 }
 
-/** Test koneksi: baca PV di input register 1000 (mirror modbus_bridge.test_connection). */
-export async function testModbusConnection(port: any, slave: number, timeoutMs = 1200): Promise<{ pv: number | null; raw: number[] }> {
-    const raw = await modbusReadInputRegisters(port, slave, 1000, 1, timeoutMs);
-    return { pv: raw.length > 0 ? raw[0] / 10 : null, raw };
+/** Test koneksi: baca PV (301001) + Decimal Point (301002) agar skala sesuai datasheet. */
+export async function testModbusConnection(port: any, slave: number, timeoutMs = 1200): Promise<{ pv: number | null; dp: number; raw: number[] }> {
+    const raw = await modbusReadInputRegisters(port, slave, 1000, 2, timeoutMs);
+    const pvRaw = raw.length > 0 ? toInt16(raw[0]) : 0;
+    const dp = raw.length > 1 ? raw[1] : 0;
+    return { pv: raw.length > 0 ? scalePvByDp(pvRaw, dp) : null, dp, raw };
 }
 
 /** RUN/STOP via coil 0: 0 = RUN, 1 = STOP (mirror TnMonitorController::toggleRunStop). */
@@ -406,35 +428,62 @@ export async function setRunStopViaBrowser(port: any, slave: number, run: boolea
     await modbusWriteSingleCoil(port, slave, 0, !run);
 }
 
+/** Reset alarm via coil 2 (000003): set ON lalu kembalikan ke OFF per 02_Coil_Map.md. */
+export async function resetAlarmViaBrowser(port: any, slave: number): Promise<void> {
+    await modbusWriteSingleCoil(port, slave, 2, true);
+    await sleep(120);
+    await modbusWriteSingleCoil(port, slave, 2, false);
+}
+
 /**
  * Toggle pin OUT/ALARM — mirror scripts/modbus_bridge.py::toggle_pin.
- * OUT1/OUT2: mode manual + MV 100% selama 3 detik lalu kembalikan.
- * AL1..AL6: set alarm absolute-high selama 2 detik lalu reset.
+ * Menyimpan & mengembalikan status RUN/STOP awal agar controller aman.
  */
 export async function togglePinViaBrowser(port: any, slave: number, channel: string): Promise<string> {
     const ch = channel.toUpperCase();
+    let prevRun = 1;
+    try {
+        prevRun = (await modbusReadHoldingRegisters(port, slave, 0, 1))[0] ?? 1;
+    } catch {
+        // default STOP
+    }
     await modbusWriteSingleRegister(port, slave, 0, 0);
-    if (ch === 'OUT1' || ch === 'OUT2' || ch === 'PIN18_21' || ch === '18_21' || ch === 'RUN_MV100') {
-        const mvReg = ch === 'OUT2' ? 4 : 3;
-        await modbusWriteSingleRegister(port, slave, 2, 1); // mode manual
-        await modbusWriteSingleRegister(port, slave, mvReg, 1000); // MV 100%
-        await sleep(3000);
-        await modbusWriteSingleRegister(port, slave, mvReg, 0);
-        await modbusWriteSingleRegister(port, slave, 2, 0); // auto
-        return 'Pin 18–21 berhasil dihubungkan via Browser Web Serial! MV 100% aktif tanpa jumper fisik.';
+    try {
+        if (ch === 'OUT1' || ch === 'OUT2' || ch === 'PIN18_21' || ch === '18_21' || ch === 'RUN_MV100') {
+            const mvReg = ch === 'OUT2' ? 4 : 3;
+            await modbusWriteSingleRegister(port, slave, 2, 1); // mode manual
+            await modbusWriteSingleRegister(port, slave, mvReg, 1000); // MV 100%
+            await sleep(3000);
+            await modbusWriteSingleRegister(port, slave, mvReg, 0);
+            await modbusWriteSingleRegister(port, slave, 2, 0); // auto
+            return 'Pin 18–21 berhasil dihubungkan via Browser Web Serial! MV 100% aktif tanpa jumper fisik.';
+        }
+        if (ch.startsWith('AL')) {
+            const idx = parseInt(ch.replace('AL', ''), 10);
+            if (!Number.isFinite(idx) || idx < 1 || idx > 6) throw new Error(`Kanal ${channel} tidak dikenal`);
+            const base = 451 + 8 * (idx - 1);
+            const almBase = 551 + 5 * (idx - 1);
+            let pvRaw = 250;
+            try {
+                const pvRegs = await modbusReadInputRegisters(port, slave, 1000, 1);
+                pvRaw = toInt16(pvRegs[0] ?? 250);
+            } catch {
+                // fallback
+            }
+            const threshold = pvRaw - 50;
+            await modbusWriteSingleRegister(port, slave, almBase + 1, 0); // AL-A non-latching
+            await modbusWriteSingleRegister(port, slave, almBase + 2, 0); // NO
+            await modbusWriteSingleRegister(port, slave, base, 0x0005);
+            await modbusWriteSingleRegister(port, slave, base + 2, threshold);
+            await modbusWriteSingleRegister(port, slave, base + 7, idx);
+            await sleep(2000);
+            await modbusWriteSingleRegister(port, slave, base, 0);
+            return `${ch} (Alarm ${idx}) berhasil di-trigger aktif selama 2 detik.`;
+        }
+        throw new Error(`Kanal ${channel} tidak dikenal`);
+    } finally {
+        await modbusWriteSingleRegister(port, slave, 0, prevRun).catch(() => undefined);
     }
-    if (ch.startsWith('AL')) {
-        const idx = parseInt(ch.replace('AL', ''), 10);
-        if (!Number.isFinite(idx) || idx < 1 || idx > 6) throw new Error(`Kanal ${channel} tidak dikenal`);
-        const base = 451 + 8 * (idx - 1);
-        await modbusWriteSingleRegister(port, slave, base, 0x0005);
-        await modbusWriteSingleRegister(port, slave, base + 2, 100);
-        await modbusWriteSingleRegister(port, slave, base + 7, idx);
-        await sleep(2000);
-        await modbusWriteSingleRegister(port, slave, base, 0);
-        return `${ch} (Alarm ${idx}) berhasil di-trigger aktif selama 2 detik.`;
-    }
-    throw new Error(`Kanal ${channel} tidak dikenal`);
 }
 
 /** Scan daftar port browser: buka satu-per-satu, coba baca PV. Kembalikan port yg merespons. */
@@ -517,9 +566,9 @@ export async function readTnTelemetry(port: any, slave: number, timeoutMs = 1200
     if (data.length < 24) throw new Error(`Respons telemetri pendek (${data.length} register).`);
     const flags = decodeTnStatusFlag(data[7] ?? 0);
     return {
-        pv: data[0] ?? 0,
+        pv: toInt16(data[0] ?? 0),
         decimal_point: data[1] ?? 0,
-        sv: data[3] ?? 0,
+        sv: toInt16(data[3] ?? 0),
         heating_mv: data[4] ?? 0,
         cooling_mv: data[5] ?? 0,
         run_status: flags.run_status,
@@ -546,25 +595,31 @@ export interface TnFast {
     cooling_mv: number;
     run_status: boolean;
     auto_manual: boolean;
+    out1_active: boolean;
+    out2_active: boolean;
+    at_running: boolean;
 }
 
 /**
  * Baca ringan 8 register (1000-1007, ~21 byte ≈ 25ms di kabel) untuk
- * display tiap detik. Baca penuh 27 register hanya tiap beberapa detik
- * untuk history. Field lain diisi default server-side (nullable).
+ * display tiap detik. Semua status flag di 301008 ikut didekode agar
+ * OUT1/OUT2/AT tidak pernah berkedip.
  */
 export async function readTnFast(port: any, slave: number, timeoutMs = 600): Promise<TnFast> {
     const data = await modbusReadInputRegisters(port, slave, 1000, 8, timeoutMs);
     if (data.length < 8) throw new Error(`Respons cepat pendek (${data.length} register).`);
     const flags = decodeTnStatusFlag(data[7] ?? 0);
     return {
-        pv: data[0] ?? 0,
+        pv: toInt16(data[0] ?? 0),
         decimal_point: data[1] ?? 0,
-        sv: data[3] ?? 0,
+        sv: toInt16(data[3] ?? 0),
         heating_mv: data[4] ?? 0,
         cooling_mv: data[5] ?? 0,
         run_status: flags.run_status,
         auto_manual: flags.auto_manual,
+        out1_active: flags.out1_active,
+        out2_active: flags.out2_active,
+        at_running: flags.at_running,
     };
 }
 export interface BrowserLoggerOptions {
@@ -578,7 +633,7 @@ export interface BrowserLoggerOptions {
     fastTimeoutMs?: number;
     fullTimeoutMs?: number;
     csrfToken?: string;
-    onTick?: (info: { count: number; pv: number }) => void;
+    onTick?: (info: { count: number; pv: number; decimalPoint: number }) => void;
     /** Dipanggil setiap baca serial BERHASIL (sebelum upload) — untuk status kesehatan. */
     onRead?: () => void;
     onError?: (message: string, consecutiveFailures: number) => void;
@@ -638,7 +693,8 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
                     outbox.shift();
                     count++;
                     const pv = (item.body as any)?.pv ?? 0;
-                    options.onTick?.({ count, pv });
+                    const decimalPoint = (item.body as any)?.decimal_point ?? 0;
+                    options.onTick?.({ count, pv, decimalPoint });
                 } catch (e: any) {
                     item.tries++;
                     if (item.tries >= 3) {
@@ -678,7 +734,8 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
                 options.onError?.('USB tidak terhubung — logging menunggu koneksi.', failures);
             } else {
                 tick++;
-                const isFull = tick % fullEvery === 0;
+                // Baca penuh di tick pertama + tiap N tick agar alarm/pattern/step/time selalu terisi
+                const isFull = tick === 1 || tick % fullEvery === 0;
                 const body = isFull
                     ? await readTnTelemetry(conn.port, conn.slave, fullTimeout)
                     : await readTnFast(conn.port, conn.slave, fastTimeout);
@@ -774,15 +831,17 @@ export function subscribeSharedBrowserConnection(fn: () => void): () => void {
 export interface BrowserLogStats {
     active: boolean;
     count: number;
-    /** PV mentah (raw register, bagi 10 untuk °C). Diupdate tiap tick tanpa menyentuh koneksi shared. */
+    /** PV mentah (INT16 raw register). Diskalakan dengan decimalPoint. */
     pv: number | null;
-    /** Waktu baca serial terakhir yg BERHASIL (ms epoch).null = belum pernah. */
+    /** Decimal point aktif (301002: 0..3). */
+    decimalPoint: number;
+    /** Waktu baca serial terakhir yg BERHASIL (ms epoch). null = belum pernah. */
     lastReadAt: number | null;
     lastError: string | null;
     controllerId: number | null;
 }
 
-let logStats: BrowserLogStats = { active: false, count: 0, pv: null, lastReadAt: null, lastError: null, controllerId: null };
+let logStats: BrowserLogStats = { active: false, count: 0, pv: null, decimalPoint: 0, lastReadAt: null, lastError: null, controllerId: null };
 const logStatsListeners = new Set<() => void>();
 
 export function getBrowserLogStats(): BrowserLogStats {

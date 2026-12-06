@@ -18,7 +18,7 @@ Route::get('/dashboard', function (\Illuminate\Http\Request $request) {
     $request->session()->forget('active_mode');
     $selectedCode = 'RT-001';
     $lastSeen = \Illuminate\Support\Facades\Cache::get("device.{$selectedCode}.last_seen");
-    $isEspOnline = $lastSeen && (now()->timestamp - $lastSeen < 30);
+    $isEspOnline = $lastSeen && (now()->timestamp - $lastSeen < 10);
     $espIp = \Illuminate\Support\Facades\Cache::get("device.{$selectedCode}.ip");
 
     return Inertia::render('Dashboard', [
@@ -31,33 +31,25 @@ Route::get('/dashboard', function (\Illuminate\Http\Request $request) {
     ]);
 })->middleware(['auth', 'verified'])->name('dashboard');
 
-Route::get('/esp/status', function () {
-    $selectedCode = 'RT-001';
-    $lastSeen = \Illuminate\Support\Facades\Cache::get("device.{$selectedCode}.last_seen");
-    $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 30);
-    $ip = \Illuminate\Support\Facades\Cache::get("device.{$selectedCode}.ip");
-    return response()->json([
-        'is_online' => (bool)$isOnline,
-        'ip' => $ip,
-    ]);
-})->name('esp.status');
-
-Route::get('/test-lock', function () {
-    $lock = \Illuminate\Support\Facades\Cache::lock('modbus_port_' . md5('COM6'), 5);
-    $acquired = $lock->block(3);
-    if ($acquired) $lock->release();
-    return response()->json(['acquired' => $acquired, 'driver' => config('cache.default')]);
-});
-
-Route::post('/system-mode', function (\Illuminate\Http\Request $request) {
-    $mode = $request->input('mode');
-    if (in_array($mode, ['esp', 'tn'])) {
-        $request->session()->put('active_mode', $mode);
-    }
-    return response()->json(['success' => true, 'mode' => $mode]);
-})->name('system.mode');
-
 Route::middleware('auth')->group(function () {
+    Route::get('/esp/status', function () {
+        $selectedCode = 'RT-001';
+        $lastSeen = \Illuminate\Support\Facades\Cache::get("device.{$selectedCode}.last_seen");
+        $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 10);
+        $ip = \Illuminate\Support\Facades\Cache::get("device.{$selectedCode}.ip");
+        return response()->json([
+            'is_online' => (bool)$isOnline,
+            'ip' => $ip,
+        ]);
+    })->name('esp.status');
+
+    Route::post('/system-mode', function (\Illuminate\Http\Request $request) {
+        $mode = $request->input('mode');
+        if (in_array($mode, ['esp', 'tn'])) {
+            $request->session()->put('active_mode', $mode);
+        }
+        return response()->json(['success' => true, 'mode' => $mode]);
+    })->name('system.mode');
     Route::get('/scada', fn () => redirect()->route('tn.index'))->name('scada.index');
     Route::get('/historian', function (\Illuminate\Http\Request $request) {
         $source = $request->query('source', 'all');

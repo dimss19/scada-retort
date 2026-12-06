@@ -38,7 +38,12 @@ if os.name == 'nt':
             _win32.win32.GetCommState(self._port_handle, ctypes.byref(comDCB))
             comDCB.BaudRate = self._baudrate
             comDCB.ByteSize = 8
-            comDCB.Parity = _win32.win32.NOPARITY
+            if self._parity == serial.PARITY_EVEN:
+                comDCB.Parity = _win32.win32.EVENPARITY
+            elif self._parity == serial.PARITY_ODD:
+                comDCB.Parity = _win32.win32.ODDPARITY
+            else:
+                comDCB.Parity = _win32.win32.NOPARITY
             comDCB.StopBits = _win32.win32.TWOSTOPBITS if self._stopbits == serial.STOPBITS_TWO else _win32.win32.ONESTOPBIT
             comDCB.fBinary = 1
             
@@ -111,7 +116,8 @@ def read_discrete(client, args):
 
 def write_register(client, args):
     try:
-        response = client.write_register(address=args.addr, value=args.value, device_id=args.slave)
+        # Mask signed INT16 to unsigned 16-bit two's complement for Modbus RTU
+        response = client.write_register(address=args.addr, value=int(args.value) & 0xFFFF, device_id=args.slave)
         return handle_response(response)
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -125,7 +131,7 @@ def write_coil(client, args):
 
 def write_registers(client, args):
     try:
-        values = [int(v) for v in args.values.split(',')]
+        values = [int(v) & 0xFFFF for v in args.values.split(',')]
         response = client.write_registers(address=args.addr, values=values, device_id=args.slave)
         return handle_response(response)
     except Exception as e:
@@ -144,7 +150,16 @@ def toggle_pin(client, args):
     try:
         channel = args.channel.upper()
         slave = args.slave
-        # Set RUN to allow MV manipulation
+        # Simpan status RUN/STOP awal (400001: 0=RUN, 1=STOP) agar bisa dikembalikan
+        prev_run = 1
+        try:
+            r_run = client.read_holding_registers(address=0, count=1, device_id=slave)
+            if not r_run.isError() and getattr(r_run, 'registers', None):
+                prev_run = r_run.registers[0]
+        except Exception:
+            pass
+
+        # Set RUN to allow MV/Alarm manipulation
         client.write_register(address=0, value=0, device_id=slave)
 
         if channel in ["OUT1", "OUT2", "PIN18_21", "18_21", "RUN_MV100"]:
@@ -154,21 +169,38 @@ def toggle_pin(client, args):
             # Set 100% MV (1000 = 100.0%)
             client.write_register(address=mv_reg, value=1000, device_id=slave)
             time.sleep(3)
-            # Reset MV & set Auto mode
+            # Reset MV, set Auto mode, & restore RUN/STOP
             client.write_register(address=mv_reg, value=0, device_id=slave)
             client.write_register(address=2, value=0, device_id=slave)
+            client.write_register(address=0, value=prev_run, device_id=slave)
             return {"success": True, "message": "Pin 18–21 berhasil dihubungkan via Software Modbus! MV 100% aktif tanpa jumper fisik."}
         elif channel.startswith("AL"):
             idx = int(channel.replace("AL", ""))
             base = 451 + 8 * (idx - 1)  # REG_ALARM_MODE offset
+            alm_base = 551 + 5 * (idx - 1)  # 400552+5*(idx-1) Alarm Output group
+            # Baca PV agar threshold High-Limit pasti di bawah PV aktual (berlaku utk dp=0 maupun dp=1)
+            pv_raw = 250
+            try:
+                r_pv = client.read_input_registers(address=1000, count=1, device_id=slave)
+                if not r_pv.isError() and getattr(r_pv, 'registers', None):
+                    v = r_pv.registers[0]
+                    pv_raw = v - 65536 if v >= 32768 else v
+            except Exception:
+                pass
+            threshold = (pv_raw - 50) & 0xFFFF
+            # Pastikan non-latching (AL-A = 0) dan NO (0) di Alarm Output Group
+            client.write_register(address=alm_base + 1, value=0, device_id=slave)
+            client.write_register(address=alm_base + 2, value=0, device_id=slave)
             client.write_register(address=base, value=0x0005, device_id=slave)
-            client.write_register(address=base + 2, value=100, device_id=slave) # Absolute high
+            client.write_register(address=base + 2, value=threshold, device_id=slave)  # Absolute high < PV
             client.write_register(address=base + 7, value=idx, device_id=slave)
             time.sleep(2)
-            # Reset alarm config
+            # Reset alarm config & restore RUN/STOP
             client.write_register(address=base, value=0, device_id=slave)
+            client.write_register(address=0, value=prev_run, device_id=slave)
             return {"success": True, "message": f"{channel} (Alarm {idx}) berhasil di-trigger aktif selama 2 detik."}
         else:
+            client.write_register(address=0, value=prev_run, device_id=slave)
             return {"success": False, "error": f"Kanal {channel} tidak dikenal"}
     except Exception as e:
         return {"success": False, "error": f"Gagal trigger {args.channel}: {str(e)}"}

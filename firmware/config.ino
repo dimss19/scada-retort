@@ -140,7 +140,7 @@ void loadPatternSteps(PatternStep* steps, uint8_t maxCount) {
     steps[i].targetSv = prefs.getFloat(key, 121.0f);
 
     snprintf(key, sizeof(key), "s%u_tm", (unsigned)i);
-    steps[i].duration = prefs.getUInt(key, 60);
+    steps[i].duration = prefs.getUInt(key, 100); // 01.00 = 1 menit format MM.SS
 
     snprintf(key, sizeof(key), "s%u_end", (unsigned)i);
     steps[i].endAction = prefs.getUChar(key, 0);

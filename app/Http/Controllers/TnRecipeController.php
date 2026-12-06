@@ -132,31 +132,53 @@ class TnRecipeController extends Controller {
         return back()->with('success', $msg);
     }
 
+    protected function resolveDecimalPoint(?\App\Models\TnController $tn = null): int
+    {
+        if ($tn) {
+            $dp = $tn->readings()->latest('id')->value('decimal_point');
+            if ($dp !== null) {
+                return max(0, min(3, (int) $dp));
+            }
+        }
+        return 1; // fallback 0.1°C jika belum pernah baca register 301002
+    }
+
+    protected function clampMmSs(int $val): int
+    {
+        $val = max(0, min(9959, $val));
+        if (($val % 100) > 59) {
+            $val = (int) (floor($val / 100) * 100) + 59;
+        }
+        return $val;
+    }
+
     /**
      * Hitung nilai register Modbus untuk sebuah recipe (murni, tanpa I/O).
      * Dipakai jalur server (writeRecipeToDevice) maupun browser (devicePayload).
      * Layout: reg 204 = nomor pattern; 200-208 = config 9 register;
-     * 209-248 = 20 step x (SV x10, durasi).
+     * 209-248 = 20 step x (SV sesuai decimal_point 301002, durasi MM.SS/HH.MM).
      *
-     * @return array{pattern_number:int, config:array<int>, steps:array<int>}
+     * @return array{pattern_number:int, decimal_point:int, config:array<int>, steps:array<int>}
      */
-    protected function buildDeviceRegisters(TnRecipeTemplate $recipe): array
+    protected function buildDeviceRegisters(TnRecipeTemplate $recipe, ?\App\Models\TnController $tn = null): array
     {
         $recipe->load('steps');
-        $pNum = (int)($recipe->pattern_number ?? 0);
+        $pNum = max(0, min(9, (int)($recipe->pattern_number ?? 0)));
         $endStates = ['STOP' => 0, 'HOLD' => 1, 'NEXT' => 2, 'PRE' => 3];
         $endStateVal = $endStates[$recipe->pattern_end_state] ?? 0;
-        $stepCount = count($recipe->steps);
+        $stepCount = min(20, count($recipe->steps));
+        $dp = $this->resolveDecimalPoint($tn);
+        $scale = 10 ** $dp;
 
         $configValues = [
             $recipe->time_unit === 'HH.MM' ? 1 : 0,
             $recipe->start_condition === 'SPV' ? 1 : 0,
-            (int)($recipe->wait_width ?? 20),
-            (int)($recipe->wait_time ?? 0),
+            max(0, min(9999, (int)($recipe->wait_width ?? 20))),
+            max(0, min(9960, (int)($recipe->wait_time ?? 0))),
             $pNum,
-            (int)($recipe->repetitions ?? 0),
+            max(0, min(10000, (int)($recipe->repetitions ?? 0))),
             $endStateVal,
-            (int)($recipe->pid_group ?? 0),
+            max(0, min(7, (int)($recipe->pid_group ?? 0))),
             $stepCount,
         ];
 
@@ -164,35 +186,28 @@ class TnRecipeController extends Controller {
         foreach ($recipe->steps as $idx => $step) {
             if ($idx >= 20) break;
             $sv = (float)($step->target_sv ?? 0);
-            if ($sv > 300) {
-                $sv = $sv / 10.0;
-            }
-            $svVal = (int)round($sv * 10);
+            $svVal = (int)round($sv * $scale);
             $stepRegisters[$idx * 2] = $svVal;
-            $stepRegisters[($idx * 2) + 1] = (int)($step->duration ?? 0);
+            $stepRegisters[($idx * 2) + 1] = $this->clampMmSs((int)($step->duration ?? 0));
         }
 
-        return ['pattern_number' => $pNum, 'config' => $configValues, 'steps' => $stepRegisters];
+        return ['pattern_number' => $pNum, 'decimal_point' => $dp, 'config' => $configValues, 'steps' => $stepRegisters];
     }
 
     protected function cachePatternData(TnRecipeTemplate $recipe, $tn): void
     {
         $recipe->load('steps');
-        $pNum = (int)($recipe->pattern_number ?? 0);
+        $pNum = max(0, min(9, (int)($recipe->pattern_number ?? 0)));
         $machineCode = $tn->machine?->machine_code ?? 'RT-001';
 
         $stepsPayload = [];
         foreach ($recipe->steps as $idx => $step) {
             if ($idx >= 20) break;
-            $sv = (float)($step->target_sv ?? 0);
-            if ($sv > 300) {
-                $sv = $sv / 10.0;
-            }
             $stepsPayload[] = [
-                'step_number' => (int)($step->step_number ?? $idx),
+                'step_number' => $idx,
                 'step_name' => $step->step_name ?: ("Step " . ($idx + 1)),
-                'target_sv' => $sv,
-                'duration' => (int)($step->duration ?? 0),
+                'target_sv' => (float)($step->target_sv ?? 0),
+                'duration' => $this->clampMmSs((int)($step->duration ?? 0)),
                 'end_action' => $step->end_action ?? 'CONT',
             ];
         }
@@ -201,17 +216,25 @@ class TnRecipeController extends Controller {
             'machine_code' => $machineCode,
             'pattern_number' => $pNum,
             'time_unit' => $recipe->time_unit ?? 'MM.SS',
+            'start_condition' => $recipe->start_condition ?? 'SSV',
+            'wait_width' => (int)($recipe->wait_width ?? 20),
+            'wait_time' => (int)($recipe->wait_time ?? 0),
+            'repetitions' => (int)($recipe->repetitions ?? 0),
             'pattern_end_state' => $recipe->pattern_end_state ?? 'STOP',
+            'pid_group' => (int)($recipe->pid_group ?? 0),
             'steps' => $stepsPayload,
         ], now()->addDays(30));
     }
 
     /** Payload register untuk ditulis browser via USB (tanpa menyentuh Modbus server). */
-    public function devicePayload(TnRecipeTemplate $recipe)
+    public function devicePayload(TnRecipeTemplate $recipe, Request $request)
     {
+        $tnId = $request->query('tn_id');
+        $tn = $tnId ? \App\Models\TnController::find($tnId) : (\App\Models\TnController::where('is_online', true)->first() ?? \App\Models\TnController::first());
+
         return response()->json(array_merge(
             ['success' => true],
-            $this->buildDeviceRegisters($recipe)
+            $this->buildDeviceRegisters($recipe, $tn)
         ));
     }
 
@@ -245,6 +268,7 @@ class TnRecipeController extends Controller {
             'config.*' => ['integer'],
             'steps' => ['required', 'array', 'size:40'],
             'steps.*' => ['integer'],
+            'decimal_point' => ['nullable', 'integer', 'min:0', 'max:3'],
             'on_duplicate' => ['nullable', 'in:skip,overwrite,create'],
         ]);
 
@@ -252,7 +276,13 @@ class TnRecipeController extends Controller {
         $configData = array_values($validated['config']);
         $stepsData = array_values($validated['steps']);
         $p = (int)$validated['pattern_number'];
-        $stepCount = (int)($configData[8] ?? 0);
+        $stepCount = min(20, max(0, (int)($configData[8] ?? 0)));
+        $dp = isset($validated['decimal_point']) ? (int)$validated['decimal_point'] : $this->resolveDecimalPoint($tn);
+        $scale = 10 ** max(0, min(3, $dp));
+        $decodeSv = static function (int $raw) use ($scale): float {
+            $signed = $raw >= 32768 ? $raw - 65536 : $raw;
+            return round($signed / $scale, 2);
+        };
 
         if ($stepCount <= 0) {
             return response()->json(['success' => false, 'message' => "Pattern {$p} kosong (0 step), tidak disimpan."], 422);
@@ -282,7 +312,7 @@ class TnRecipeController extends Controller {
         }
 
         if ($existing && $mode === 'overwrite') {
-            DB::transaction(function () use ($existing, $p, $configData, $stepsData, $stepCount, $tn) {
+            DB::transaction(function () use ($existing, $p, $configData, $stepsData, $stepCount, $tn, $decodeSv) {
                 $existing->update([
                     'time_unit' => $configData[0] == 0 ? 'MM.SS' : 'HH.MM',
                     'start_condition' => $configData[1] == 0 ? 'SSV' : 'SPV',
@@ -301,15 +331,15 @@ class TnRecipeController extends Controller {
                     $existing->steps()->create([
                         'step_number' => $i + 1,
                         'step_name' => 'Step ' . ($i + 1),
-                        'target_sv' => $stepsData[$i * 2] ?? 0,
-                        'duration' => $stepsData[($i * 2) + 1] ?? 0,
+                        'target_sv' => $decodeSv((int)($stepsData[$i * 2] ?? 0)),
+                        'duration' => $this->clampMmSs((int)($stepsData[($i * 2) + 1] ?? 0)),
                     ]);
                 }
             });
             return response()->json(['success' => true, 'updated' => true, 'message' => "Pattern '{$name}' ditimpa data baru ({$stepCount} step).", 'recipe_id' => $existing->id]);
         }
 
-        $template = DB::transaction(function () use ($p, $configData, $stepsData, $stepCount, $tn, $request, $name) {
+        $template = DB::transaction(function () use ($p, $configData, $stepsData, $stepCount, $tn, $request, $name, $decodeSv) {
             $template = TnRecipeTemplate::create([
                 'recipe_code' => 'P' . $p . '-' . uniqid(),
                 'name' => $name,
@@ -333,8 +363,8 @@ class TnRecipeController extends Controller {
                 $template->steps()->create([
                     'step_number' => $i + 1,
                     'step_name' => 'Step ' . ($i + 1),
-                    'target_sv' => $stepsData[$i * 2] ?? 0,
-                    'duration' => $stepsData[($i * 2) + 1] ?? 0,
+                    'target_sv' => $decodeSv((int)($stepsData[$i * 2] ?? 0)),
+                    'duration' => $this->clampMmSs((int)($stepsData[($i * 2) + 1] ?? 0)),
                 ]);
             }
             return $template;
@@ -370,18 +400,34 @@ class TnRecipeController extends Controller {
         $mqttPublished = $mqttService->publishPattern($device, \Illuminate\Support\Facades\Cache::get("esp_pattern_{$machineCode}"));
 
         $directSerialSuccess = false;
+        $serialError = null;
         // 2. Secondary fallback: Direct serial if local port is configured on server
         if ($tn->serial_port && $tn->serial_port !== 'auto') {
             try {
                 $modbus = app(\App\Services\TnModbusService::class);
-                $regs = $this->buildDeviceRegisters($recipe);
-                $pSelectRes = $modbus->writeSingleRegister($tn, 204, $regs['pattern_number']);
-                if ($pSelectRes['success']) {
-                    $modbus->writeMultipleRegisters($tn, 200, $regs['config']);
-                    $modbus->writeMultipleRegisters($tn, 209, $regs['steps']);
-                    $directSerialSuccess = true;
+                // Guard STOP: controller harus STOP (400001 == 1) sebelum tulis pattern
+                $runCheck = $modbus->readHoldingRegisters($tn, 0, 1);
+                if (!empty($runCheck['success']) && isset($runCheck['data'][0]) && (int)$runCheck['data'][0] === 0) {
+                    $serialError = 'Controller sedang RUNNING. Hentikan (STOP) dulu sebelum menulis pattern.';
+                } else {
+                    $regs = $this->buildDeviceRegisters($recipe, $tn);
+                    $pSelectRes = $modbus->writeSingleRegister($tn, 204, $regs['pattern_number']);
+                    if (!empty($pSelectRes['success'])) {
+                        usleep(150000);
+                        $cfgRes = $modbus->writeMultipleRegisters($tn, 200, $regs['config']);
+                        usleep(150000);
+                        $stpRes = $modbus->writeMultipleRegisters($tn, 209, $regs['steps']);
+                        if (!empty($cfgRes['success']) && !empty($stpRes['success'])) {
+                            $directSerialSuccess = true;
+                        } else {
+                            $serialError = $cfgRes['error'] ?? $stpRes['error'] ?? 'Gagal menulis register config/steps pattern.';
+                        }
+                    } else {
+                        $serialError = $pSelectRes['error'] ?? 'Gagal memilih nomor pattern (400205).';
+                    }
                 }
             } catch (\Throwable $e) {
+                $serialError = $e->getMessage();
                 \Illuminate\Support\Facades\Log::warning("Direct Modbus fallback failed for {$machineCode}: " . $e->getMessage());
             }
         }
@@ -397,7 +443,7 @@ class TnRecipeController extends Controller {
 
         return [
             'success' => false,
-            'error' => 'Gagal mengirim konfigurasi pattern ke ESP32 / TN Controller (periksa koneksi broker MQTT atau port serial).',
+            'error' => $serialError ?: 'Gagal mengirim konfigurasi pattern ke ESP32 / TN Controller (periksa koneksi broker MQTT atau port serial).',
         ];
     }
 
@@ -469,12 +515,22 @@ class TnRecipeController extends Controller {
 
         $scannedCount = 0;
         $skippedCount = 0;
+        $dpRes = $modbus->readInputRegisters($tn, 1001, 1);
+        $dp = (!empty($dpRes['success']) && isset($dpRes['data'][0]))
+            ? max(0, min(3, (int) $dpRes['data'][0]))
+            : $this->resolveDecimalPoint($tn);
+        $scale = 10 ** $dp;
+        $decodeSv = static function (int $raw) use ($scale): float {
+            $signed = $raw >= 32768 ? $raw - 65536 : $raw;
+            return round($signed / $scale, 2);
+        };
 
         // 3. Loop 0 to 9
         for ($p = 0; $p < 10; $p++) {
             // Write pattern number
             $writeResult = $modbus->writeSingleRegister($tn, 204, $p);
             if (!$writeResult['success']) continue;
+            usleep(150000);
             
             // Read config
             $configResult = $modbus->readHoldingRegisters($tn, 200, 9);
@@ -487,18 +543,19 @@ class TnRecipeController extends Controller {
             $configData = $configResult['data'];
             $stepsData = $stepsResult['data'];
             
-            $stepCount = $configData[8] ?? 0;
+            $stepCount = min(20, max(0, (int)($configData[8] ?? 0)));
             
             // Only save if there are actual steps; skip jika nama sudah ada (duplikat)
             if ($stepCount > 0) {
-                if ($this->findDuplicateTemplate($this->scannedTemplateName($p, $tn))) {
+                $templateName = $this->scannedTemplateName($p, $tn);
+                if ($this->findDuplicateTemplate($templateName)) {
                     $skippedCount++;
                     continue;
                 }
-                DB::transaction(function() use ($p, $configData, $stepsData, $stepCount, $tn, $request) {
+                DB::transaction(function() use ($p, $configData, $stepsData, $stepCount, $tn, $request, $templateName, $decodeSv) {
                     $template = TnRecipeTemplate::create([
                         'recipe_code' => 'P' . $p . '-' . uniqid(),
-                        'name' => 'Pattern ' . $p . ($tn->name && strtolower(trim($tn->name)) !== 'asa' ? ' (' . $tn->name . ')' : ''),
+                        'name' => $templateName,
                         'status' => 'Draft',
                         'version' => '1.0',
                         'revision' => 1,
@@ -519,8 +576,8 @@ class TnRecipeController extends Controller {
                         $template->steps()->create([
                             'step_number' => $i + 1,
                             'step_name' => 'Step ' . ($i + 1),
-                            'target_sv' => $stepsData[$i * 2] ?? 0,
-                            'duration' => $stepsData[($i * 2) + 1] ?? 0,
+                            'target_sv' => $decodeSv((int)($stepsData[$i * 2] ?? 0)),
+                            'duration' => $this->clampMmSs((int)($stepsData[($i * 2) + 1] ?? 0)),
                         ]);
                     }
                 });
@@ -534,8 +591,56 @@ class TnRecipeController extends Controller {
         return response()->json(['message' => "Successfully scanned and saved {$scannedCount} patterns." . ($skippedCount > 0 ? " ({$skippedCount} duplikat dilewati.)" : '')]);
     }
 
-    private function validateRecipe(Request $r,?TnRecipeTemplate $recipe=null):array{return $r->validate([
-        'recipe_code'=>['required','string','max:80',Rule::unique('tn_recipe_templates')->ignore($recipe)],'name'=>['required','string','max:255'],'product_name'=>['required','string','max:255'],'product_category'=>['nullable','string','max:100'],'package_type'=>['nullable','string','max:100'],'package_size'=>['nullable','string','max:100'],'description'=>['nullable','string'],'revision'=>['required','integer','min:1'],'version'=>['required','string','max:30'],'status'=>['required',Rule::in(['Draft','Active','Inactive','Archived'])],'approved_by'=>['nullable'],'process_parameters'=>['nullable','array'],'tn_config'=>['nullable','array'],'time_unit'=>['required',Rule::in(['MM.SS','HH.MM'])],'start_condition'=>['required',Rule::in(['SSV','SPV'])],'pattern_end_state'=>['required',Rule::in(['STOP','HOLD','NEXT','PRE'])],'pattern_number'=>['required','integer','min:0','max:9'],'repetitions'=>['required','integer','min:0'],'pid_group'=>['required','integer','min:0','max:7'],'wait_width'=>['required','integer','min:0'],'wait_time'=>['required','integer','min:0'],'steps'=>['required','array','min:1','max:50'],'steps.*.step_name'=>['required','string','max:100'],'steps.*.target_sv'=>['required','numeric','min:-1999','max:9999'],'steps.*.duration'=>['required','integer','min:0','max:9999'],'steps.*.end_action'=>['nullable',Rule::in(['CONT','HOLD','STOP'])],'steps.*.event_link'=>['nullable','integer','min:0','max:9'],'steps.*.pid_group'=>['nullable','integer','min:0','max:7'],'steps.*.target_pressure'=>['nullable','numeric','min:0','max:99'],'steps.*.steam_enable'=>['boolean'],'steps.*.cooling_enable'=>['boolean'],'steps.*.drain_enable'=>['boolean'],'steps.*.alarm_enable'=>['boolean']]);}
+    private function validateRecipe(Request $r, ?TnRecipeTemplate $recipe = null): array
+    {
+        $validMmSs = static function (string $attribute, mixed $value, \Closure $fail): void {
+            if (((int) $value % 100) > 59) {
+                $fail('Format dua digit belakang waktu (detik/menit) tidak boleh melebihi 59 (maks. 99.59).');
+            }
+        };
+        $validWaitTime = static function (string $attribute, mixed $value, \Closure $fail): void {
+            $intVal = (int) $value;
+            if ($intVal !== 9960 && ($intVal % 100) > 59) {
+                $fail('Wait Time harus dalam format 00.00–99.59 (dua digit belakang <= 59) atau 9960 (CONT).');
+            }
+        };
+
+        return $r->validate([
+            'recipe_code' => ['required', 'string', 'max:80', Rule::unique('tn_recipe_templates')->ignore($recipe)],
+            'name' => ['required', 'string', 'max:255'],
+            'product_name' => ['required', 'string', 'max:255'],
+            'product_category' => ['nullable', 'string', 'max:100'],
+            'package_type' => ['nullable', 'string', 'max:100'],
+            'package_size' => ['nullable', 'string', 'max:100'],
+            'description' => ['nullable', 'string'],
+            'revision' => ['required', 'integer', 'min:1'],
+            'version' => ['required', 'string', 'max:30'],
+            'status' => ['required', Rule::in(['Draft', 'Active', 'Inactive', 'Archived'])],
+            'approved_by' => ['nullable'],
+            'process_parameters' => ['nullable', 'array'],
+            'tn_config' => ['nullable', 'array'],
+            'time_unit' => ['required', Rule::in(['MM.SS', 'HH.MM'])],
+            'start_condition' => ['required', Rule::in(['SSV', 'SPV'])],
+            'pattern_end_state' => ['required', Rule::in(['STOP', 'HOLD', 'NEXT', 'PRE'])],
+            'pattern_number' => ['required', 'integer', 'min:0', 'max:9'],
+            'repetitions' => ['required', 'integer', 'min:0', 'max:10000'],
+            'pid_group' => ['required', 'integer', 'min:0', 'max:7'],
+            'wait_width' => ['required', 'integer', 'min:0', 'max:9999'],
+            'wait_time' => ['required', 'integer', 'min:0', 'max:9960', $validWaitTime],
+            'steps' => ['required', 'array', 'min:1', 'max:20'],
+            'steps.*.step_name' => ['required', 'string', 'max:100'],
+            'steps.*.target_sv' => ['required', 'numeric', 'min:-1999', 'max:9999'],
+            'steps.*.duration' => ['required', 'integer', 'min:0', 'max:9959', $validMmSs],
+            'steps.*.end_action' => ['nullable', Rule::in(['CONT', 'HOLD', 'STOP'])],
+            'steps.*.event_link' => ['nullable', 'integer', 'min:0', 'max:9'],
+            'steps.*.pid_group' => ['nullable', 'integer', 'min:0', 'max:7'],
+            'steps.*.target_pressure' => ['nullable', 'numeric', 'min:0', 'max:99'],
+            'steps.*.steam_enable' => ['boolean'],
+            'steps.*.cooling_enable' => ['boolean'],
+            'steps.*.drain_enable' => ['boolean'],
+            'steps.*.alarm_enable' => ['boolean'],
+        ]);
+    }
     private function template(array $d):array{return collect($d)->only(['recipe_code','name','product_name','product_category','package_type','package_size','description','revision','version','status','approved_by','process_parameters','tn_config','time_unit','start_condition','pattern_end_state','pattern_number','repetitions','pid_group','wait_width','wait_time'])->all()+['step_count'=>count($d['steps'])];}
     private function steps(array $steps):array{return array_map(fn($s,$i)=>['step_number'=>$i+1]+$s,$steps,array_keys($steps));}
     private function copyCode(string $code):string{$base=$code.'-COPY';$candidate=$base;$i=1;while(TnRecipeTemplate::where('recipe_code',$candidate)->exists())$candidate=$base.'-'.$i++;return $candidate;}

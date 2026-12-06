@@ -52,9 +52,13 @@ class TnMonitorController extends Controller
 
     public function setSv(TnController $tn, TnModbusService $modbus)
     {
-        request()->validate(['sv' => 'required|integer']);
+        $validated = request()->validate(['sv' => 'required|numeric|min:-1999|max:9999']);
+        // Skala SV sesuai decimal_point aktif controller (301002 / 05_Operation_Parameter.md)
+        $latestDp = (int) ($tn->readings()->latest('id')->value('decimal_point') ?? 0);
+        $scale = 10 ** max(0, min(3, $latestDp));
+        $rawSv = (int) round(((float) $validated['sv']) * $scale);
         // SV is Holding Register 400006 -> offset 5
-        $result = $modbus->writeSingleRegister($tn, 5, request('sv'));
+        $result = $modbus->writeSingleRegister($tn, 5, $rawSv);
 
         if ($result['success']) {
             return back()->with('success', 'SV updated successfully.');
@@ -75,10 +79,12 @@ class TnMonitorController extends Controller
 
     public function resetAlarm(TnController $tn, TnModbusService $modbus)
     {
-        // Alarm reset is Coil 000003 -> offset 2
+        // Alarm reset is Coil 000003 -> offset 2 (02_Coil_Map.md: set 1 lalu kembalikan ke 0)
         $result = $modbus->writeSingleCoil($tn, 2, true);
 
         if ($result['success']) {
+            usleep(100000);
+            $modbus->writeSingleCoil($tn, 2, false);
             return back()->with('success', 'Alarms reset.');
         }
         return back()->with('error', 'Command failed: ' . $result['error']);
@@ -202,26 +208,32 @@ class TnMonitorController extends Controller
         $runStatus = array_key_exists('run_status', $validated) ? $normRun($validated['run_status']) : true;
         $autoManual = array_key_exists('auto_manual', $validated) ? $normMode($validated['auto_manual']) : false;
 
+        $prev = $tn->readings()->latest('id')->first();
+
         $reading = TnReading::create([
             'tn_controller_id' => $tn->id,
             'pv' => $validated['pv'],
-            'decimal_point' => $validated['decimal_point'] ?? 0,
-            'sv' => $validated['sv'] ?? 0,
+            'decimal_point' => array_key_exists('decimal_point', $validated) && $validated['decimal_point'] !== null
+                ? (int) $validated['decimal_point']
+                : (int) ($prev->decimal_point ?? 0),
+            'sv' => array_key_exists('sv', $validated) && $validated['sv'] !== null
+                ? $validated['sv']
+                : ($prev->sv ?? 0),
             'heating_mv' => $validated['heating_mv'] ?? 0,
             'cooling_mv' => $validated['cooling_mv'] ?? 0,
             'run_status' => $runStatus,
             'auto_manual' => $autoManual,
-            'out1_active' => $validated['out1_active'] ?? false,
-            'out2_active' => $validated['out2_active'] ?? false,
-            'at_running' => $validated['at_running'] ?? false,
-            'alarm_bits' => $validated['alarm_bits'] ?? 0,
-            'event_bits' => $validated['event_bits'] ?? 0,
-            'ct1_current' => $validated['ct1_current'] ?? 0,
-            'ct2_current' => $validated['ct2_current'] ?? 0,
-            'pattern_current' => $validated['pattern_current'] ?? 0,
-            'step_current' => $validated['step_current'] ?? 0,
-            'process_time' => $validated['process_time'] ?? 0,
-            'rest_time' => $validated['rest_time'] ?? 0,
+            'out1_active' => array_key_exists('out1_active', $validated) ? (bool) $validated['out1_active'] : (bool) ($prev->out1_active ?? false),
+            'out2_active' => array_key_exists('out2_active', $validated) ? (bool) $validated['out2_active'] : (bool) ($prev->out2_active ?? false),
+            'at_running' => array_key_exists('at_running', $validated) ? (bool) $validated['at_running'] : (bool) ($prev->at_running ?? false),
+            'alarm_bits' => array_key_exists('alarm_bits', $validated) ? (int) $validated['alarm_bits'] : (int) ($prev->alarm_bits ?? 0),
+            'event_bits' => array_key_exists('event_bits', $validated) ? (int) $validated['event_bits'] : (int) ($prev->event_bits ?? 0),
+            'ct1_current' => array_key_exists('ct1_current', $validated) ? $validated['ct1_current'] : ($prev->ct1_current ?? 0),
+            'ct2_current' => array_key_exists('ct2_current', $validated) ? $validated['ct2_current'] : ($prev->ct2_current ?? 0),
+            'pattern_current' => array_key_exists('pattern_current', $validated) ? (int) $validated['pattern_current'] : (int) ($prev->pattern_current ?? 0),
+            'step_current' => array_key_exists('step_current', $validated) ? (int) $validated['step_current'] : (int) ($prev->step_current ?? 0),
+            'process_time' => array_key_exists('process_time', $validated) ? (int) $validated['process_time'] : (int) ($prev->process_time ?? 0),
+            'rest_time' => array_key_exists('rest_time', $validated) ? (int) $validated['rest_time'] : (int) ($prev->rest_time ?? 0),
             'created_at' => now(),
         ]);
 

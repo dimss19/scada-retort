@@ -75,12 +75,14 @@ class PollTnControllers extends Command
                         }
 
                         $statusFlags = TnRegisterMap::decodeStatusFlag($data[7]);
+                        // INT16 signed decode (04_Input_Register.md): nilai negatif & LLLL (-30000)
+                        $toInt16 = static fn (int $v): int => $v >= 32768 ? $v - 65536 : $v;
 
                         $reading = TnReading::create([
                             'tn_controller_id' => $controller->id,
-                            'pv' => $data[0],
+                            'pv' => $toInt16((int) $data[0]),
                             'decimal_point' => $data[1],
-                            'sv' => $data[3],
+                            'sv' => $toInt16((int) $data[3]),
                             'heating_mv' => $data[4],
                             'cooling_mv' => $data[5],
                             'run_status' => $statusFlags['run_status'],

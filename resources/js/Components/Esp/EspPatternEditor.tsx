@@ -15,13 +15,14 @@ export interface EspPatternData {
     machine_code?: string;
     time_unit?: 'MM.SS' | 'HH.MM';
     pattern_number?: number;
+    pattern_end_state?: 'STOP' | 'HOLD' | 'NEXT' | 'PRE';
     steps: EspStep[];
 }
 
 export function durationToMmSs(val: number): { mm: number; ss: number } {
-    const num = Math.max(0, Math.floor(Number(val) || 0));
+    const num = Math.max(0, Math.min(9959, Math.floor(Number(val) || 0)));
     if (num >= 100) {
-        const mm = Math.floor(num / 100);
+        const mm = Math.min(99, Math.floor(num / 100));
         const ss = Math.min(59, num % 100);
         return { mm, ss };
     }
@@ -29,7 +30,7 @@ export function durationToMmSs(val: number): { mm: number; ss: number } {
 }
 
 export function mmSsToDuration(mm: number, ss: number): number {
-    const validMm = Math.max(0, Math.min(999, Math.floor(Number(mm) || 0)));
+    const validMm = Math.max(0, Math.min(99, Math.floor(Number(mm) || 0)));
     const validSs = Math.max(0, Math.min(59, Math.floor(Number(ss) || 0)));
     return (validMm * 100) + validSs;
 }
@@ -47,19 +48,22 @@ export default function EspPatternEditor({ machineCode, initialPattern, isOnline
     const activeEspStep = telemetry?.step ?? 0;
     const isRunning = Boolean(telemetry?.run || (telemetry as any)?.running || (telemetry?.phase && telemetry.phase !== 'IDLE' && telemetry.phase !== 'Offline' && telemetry.phase !== 'Waiting'));
 
+    const [timeUnit] = useState<'MM.SS' | 'HH.MM'>(initialPattern?.time_unit || 'MM.SS');
+    const [patternEndState] = useState<'STOP' | 'HOLD' | 'NEXT' | 'PRE'>(initialPattern?.pattern_end_state || 'STOP');
+
     const [steps, setSteps] = useState<EspStep[]>(() => {
         const rawSteps = initialPattern?.steps && initialPattern.steps.length > 0
             ? initialPattern.steps
             : [
                   { step_number: 0, step_name: 'Step 1', target_sv: 117.0, duration: 2, end_action: 'CONT' },
                   { step_number: 1, step_name: 'Step 2', target_sv: 117.0, duration: 35, end_action: 'CONT' },
-                  { step_number: 2, step_name: 'Step 2', target_sv: 125.0, duration: 3, end_action: 'CONT' },
-                  { step_number: 3, step_name: 'Step 3', target_sv: 125.0, duration: 100, end_action: 'CONT' },
+                  { step_number: 2, step_name: 'Step 3', target_sv: 125.0, duration: 3, end_action: 'CONT' },
+                  { step_number: 3, step_name: 'Step 4', target_sv: 125.0, duration: 100, end_action: 'CONT' },
               ];
         return rawSteps.map((s, idx) => ({
             ...s,
             step_number: idx,
-            target_sv: Number(s.target_sv) > 300 ? Number(s.target_sv) / 10 : Number(s.target_sv),
+            target_sv: Number(s.target_sv),
             end_action: (s.end_action || 'CONT') as 'CONT' | 'HOLD' | 'STOP',
         }));
     });
@@ -107,8 +111,9 @@ export default function EspPatternEditor({ machineCode, initialPattern, isOnline
             route('esp.pattern.save'),
             {
                 machine_code: machineCode,
-                time_unit: 'MM.SS',
+                time_unit: timeUnit,
                 pattern_number: activeEspPattern,
+                pattern_end_state: patternEndState,
                 steps: steps as any,
             },
             {
@@ -276,17 +281,17 @@ export default function EspPatternEditor({ machineCode, initialPattern, isOnline
                                                             <input
                                                                 type="number"
                                                                 min="0"
-                                                                max="999"
+                                                                max="99"
                                                                 value={durationToMmSs(step.duration).mm}
                                                                 onChange={(e) => {
-                                                                    const newMm = Math.max(0, parseInt(e.target.value) || 0);
+                                                                    const newMm = Math.max(0, Math.min(99, parseInt(e.target.value) || 0));
                                                                     const currSs = durationToMmSs(step.duration).ss;
                                                                     handleUpdateStep(index, 'duration', mmSsToDuration(newMm, currSs));
                                                                 }}
                                                                 className="w-12 text-center py-1 px-0.5 rounded-lg bg-white border border-blue-200 font-mono font-black text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-inner"
                                                                 placeholder="00"
                                                             />
-                                                            <span className="text-[9px] font-bold text-slate-400 ml-0.5">m</span>
+                                                            <span className="text-[9px] font-bold text-slate-400 ml-0.5">{timeUnit === 'HH.MM' ? 'h' : 'm'}</span>
                                                         </div>
 
                                                         <span className="font-mono font-black text-blue-600 text-xs">:</span>
@@ -308,7 +313,7 @@ export default function EspPatternEditor({ machineCode, initialPattern, isOnline
                                                                 className="w-12 text-center py-1 px-0.5 rounded-lg bg-white border border-blue-200 font-mono font-black text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-inner"
                                                                 placeholder="00"
                                                             />
-                                                            <span className="text-[9px] font-bold text-slate-400 ml-0.5">s</span>
+                                                            <span className="text-[9px] font-bold text-slate-400 ml-0.5">{timeUnit === 'HH.MM' ? 'm' : 's'}</span>
                                                         </div>
                                                     </div>
                                                 </div>

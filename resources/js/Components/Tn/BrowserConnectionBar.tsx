@@ -13,6 +13,8 @@ import {
     getBrowserLogStats,
     subscribeBrowserLogStats,
     subscribeSharedBrowserConnection,
+    isSensorFaultRaw,
+    scalePvByDp,
 } from './webSerialModbus';
 
 interface Props {
@@ -178,12 +180,18 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                             <span className="ml-2 text-rose-600">○ tidak ada data &gt; 4 detik — cek kabel / colok ulang</span>
                         )}
                         {(() => {
-                            const livePv =
-                                logging && stats.pv !== null && stats.pv !== undefined
-                                    ? stats.pv / 10
-                                    : shared.pv;
-                            return livePv !== null && livePv !== undefined ? (
-                                <span className="ml-2 text-amber-700">PV {livePv.toFixed(1)} °C</span>
+                            if (logging && stats.pv !== null && stats.pv !== undefined) {
+                                if (isSensorFaultRaw(stats.pv)) {
+                                    const fault = stats.pv === 31000 ? 'OPEN' : stats.pv === 30000 ? 'HHHH' : 'LLLL';
+                                    return <span className="ml-2 text-rose-600 font-black">PV {fault}</span>;
+                                }
+                                const scaled = scalePvByDp(stats.pv, stats.decimalPoint);
+                                return scaled !== null ? (
+                                    <span className="ml-2 text-amber-700">PV {scaled.toFixed(Math.max(1, stats.decimalPoint))} °C</span>
+                                ) : null;
+                            }
+                            return shared.pv !== null && shared.pv !== undefined ? (
+                                <span className="ml-2 text-amber-700">PV {shared.pv.toFixed(1)} °C</span>
                             ) : null;
                         })()}
                     </span>

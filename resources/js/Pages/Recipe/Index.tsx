@@ -5,6 +5,7 @@ import axios from 'axios';
 import {
     getSharedBrowserConnection,
     subscribeSharedBrowserConnection,
+    modbusReadInputRegisters,
     modbusReadHoldingRegisters,
     modbusWriteSingleRegister,
     modbusWriteMultipleRegisters,
@@ -53,10 +54,13 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
             setApplyingId(recipeId);
             try {
                 setScanMessage({ text: `Menulis '${recipeName}' via USB browser... ambil payload.`, type: 'info' });
-                const pay = (await axios.get(route('tn.recipes.device-payload', recipeId))).data;
+                const pay = (await axios.get(route('tn.recipes.device-payload', recipeId), {
+                    params: targetController ? { tn_id: targetController } : {},
+                })).data;
                 const stepCount: number = pay.config?.[8] ?? 0;
+                const dpScale = Math.pow(10, Math.max(0, Math.min(3, Number(pay.decimal_point ?? 1))));
                 const preview = Array.from({ length: Math.min(3, stepCount) }, (_, i) => {
-                    const sv = (pay.steps?.[i * 2] ?? 0) / 10;
+                    const sv = (pay.steps?.[i * 2] ?? 0) / dpScale;
                     const tm = formatMmSs(pay.steps?.[i * 2 + 1] ?? 0);
                     return `Step${i}: SV=${sv}, TM${i}=${tm}`;
                 }).join('\n');
@@ -152,6 +156,14 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
                 }
                 const cur = await modbusReadHoldingRegisters(target.shared.port, target.slave, 204, 1);
                 const originalPattern = cur[0] ?? 0;
+                let scannedDp = 1;
+                try {
+                    const dpRegs = await modbusReadInputRegisters(target.shared.port, target.slave, 1001, 1);
+                    if (dpRegs.length > 0) scannedDp = dpRegs[0];
+                } catch {
+                    // fallback dp=1
+                }
+                const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
                 let saved = 0;
                 let overwritten = 0;
                 let skipped = 0;
@@ -161,6 +173,7 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
                         pattern_number: p,
                         config,
                         steps,
+                        decimal_point: scannedDp,
                         ...(onDup ? { on_duplicate: onDup } : {}),
                     });
                     return res.data;
@@ -168,6 +181,7 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
                 for (let p = 0; p < 10; p++) {
                     setScanMessage({ text: `Scan via USB: membaca pattern ${p}/9...`, type: 'info' });
                     await modbusWriteSingleRegister(target.shared.port, target.slave, 204, p);
+                    await wait(150);
                     const config = await modbusReadHoldingRegisters(target.shared.port, target.slave, 200, 9);
                     const steps = await modbusReadHoldingRegisters(target.shared.port, target.slave, 209, 40);
                     if ((config[8] ?? 0) > 0) {

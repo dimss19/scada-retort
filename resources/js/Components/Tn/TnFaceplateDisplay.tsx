@@ -32,27 +32,17 @@ export default function TnFaceplateDisplay({ telemetry, modelType = 'TN', isOnli
         : new Date().toLocaleDateString('id-ID') + ' --:--:--';
 
     // Format PV
-    const pvDisplay = telemetry.actualTemperature !== null && telemetry.actualTemperature !== undefined
-        ? telemetry.actualTemperature.toFixed(1)
-        : '--.-';
+    const pvDisplay = telemetry.sensorFault
+        ? 'ERR'
+        : telemetry.actualTemperature !== null && telemetry.actualTemperature !== undefined
+            ? telemetry.actualTemperature.toFixed(1)
+            : '--.-';
 
-    // Format SV / Status
-    // Blinking STOP only happens when the controller is STOP / IDLE.
-    // When MV is 100 or when process is already running, STOP mode is stopped,
-    // switching to RUN badge and showing static SV value.
-    const isMv100 = telemetry.heatingPercent !== null && telemetry.heatingPercent >= 100;
-    const isProcessRunning = Boolean(
-        telemetry.running ||
-        isMv100 ||
-        (telemetry.processTime !== null && telemetry.processTime > 0) ||
-        telemetry.heatingActive ||
-        telemetry.coolingActive ||
-        (telemetry.phase !== 'Waiting' && telemetry.phase !== 'Offline')
-    );
+    const isProcessRunning = Boolean(telemetry.running);
     const isStopped = !isProcessRunning;
     const targetSvFormatted = telemetry.targetTemperature !== null && telemetry.targetTemperature !== undefined
         ? telemetry.targetTemperature.toFixed(1)
-        : '25.0';
+        : '--.-';
 
     // Alternates between 'Stop' and target SV every 0.5s ONLY when in STOP mode
     const svValueDisplay = isStopped

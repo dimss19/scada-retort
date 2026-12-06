@@ -1,6 +1,6 @@
 import React from 'react';
 import { SensorData } from '@/types/scada';
-import { RetortTelemetry } from '@/Pages/Tn/retortTelemetry';
+import { RetortTelemetry, formatControllerTime } from '@/Pages/Tn/retortTelemetry';
 import { RETORT_HMI_BASE64 } from './hmiAsset';
 
 interface Props {
@@ -24,14 +24,17 @@ export default function RetortIndustrialHmi({
     // Determine model capabilities (TNS = 2 Alarms, TNH = 4 Alarms, TNL = 6 Alarms)
     const model = (controllerModel || 'TN').toUpperCase();
     const maxAlarms = model.includes('TNS') ? 2 : (model.includes('TNL') ? 6 : 4);
-    const modelBadge = 'TN';
+    const modelBadge = model.includes('TNS') ? 'TNS' : model.includes('TNL') ? 'TNL' : model.includes('TNH') ? 'TNH' : 'TN';
 
-    // Proper Engineering Value calculations with decimal point normalization
-    const formatValue = (tempVal: number | null | undefined, rawVal: number | null | undefined, decPoint: number = 1): string => {
+    // Proper Engineering Value calculations with decimal point & sensor fault guards
+    const formatValue = (tempVal: number | null | undefined, rawVal: number | null | undefined, decPoint: number = 0): string => {
         if (typeof tempVal === 'number' && Number.isFinite(tempVal)) {
             return tempVal.toFixed(1);
         }
         if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+            if (rawVal === 31000) return 'OPEN';
+            if (rawVal === 30000) return 'HHHH';
+            if (rawVal === -30000) return 'LLLL';
             const dec = Math.max(0, Math.min(4, Math.trunc(decPoint)));
             const val = rawVal / Math.pow(10, dec);
             return val.toFixed(1);
@@ -39,8 +42,10 @@ export default function RetortIndustrialHmi({
         return '--.-';
     };
 
-    const pv = formatValue(telemetry?.actualTemperature, sensorData?.pv, sensorData?.decimal_point ?? 1);
-    const sv = formatValue(telemetry?.targetTemperature, sensorData?.sv, sensorData?.decimal_point ?? 1);
+    const pv = telemetry?.sensorFault
+        ? 'ERR'
+        : formatValue(telemetry?.actualTemperature, sensorData?.pv, sensorData?.decimal_point ?? 0);
+    const sv = formatValue(telemetry?.targetTemperature, sensorData?.sv, sensorData?.decimal_point ?? 0);
 
     // Valve & MV Logic: Initially 0, becomes active when heating output active
     const isValveOpen = Boolean(
@@ -50,20 +55,20 @@ export default function RetortIndustrialHmi({
         (typeof sensorData?.heating_mv === 'number' && sensorData.heating_mv > 0)
     );
 
+    // TN heating_mv is always 0..1000 (0.0..100.0%) per 04_Input_Register.md
     const displayMv = telemetry?.heatingPercent !== null && telemetry?.heatingPercent !== undefined
         ? Math.round(telemetry.heatingPercent)
         : (typeof sensorData?.heating_mv === 'number'
-            ? Math.round(sensorData.heating_mv > 100 ? sensorData.heating_mv / 10 : sensorData.heating_mv)
+            ? Math.min(100, Math.max(0, Math.round(sensorData.heating_mv / 10)))
             : (isValveOpen ? 100 : 0));
 
     const currentStep = Number(sensorData?.step_current ?? telemetry?.step ?? 0);
-    const currentPattern = Number(sensorData?.pattern_current ?? telemetry?.pattern ?? 1);
+    const currentPattern = Number(sensorData?.pattern_current ?? telemetry?.pattern ?? 0);
     const restTime = typeof sensorData?.rest_time === 'number'
         ? sensorData.rest_time
         : (typeof telemetry?.remainingTime === 'number' ? telemetry.remainingTime : 0);
 
-    const timeFormatted = String(Math.max(0, Math.trunc(restTime))).padStart(2, '0');
-    const timeSec = timeFormatted.slice(-2) || '00';
+    const restTimeDisplay = formatControllerTime(restTime);
 
     // Alarm triggers (support both telemetry.activeAlarms and sensorData flags)
     const isAlActive = (index: number) => {
@@ -262,7 +267,7 @@ export default function RetortIndustrialHmi({
                                     {/* Time Tile */}
                                     <div className="bg-[#f8fafc]/95 border border-slate-300 rounded-lg py-1 px-0.5 flex flex-col items-center justify-center shadow-inner">
                                         <span className="text-[8px] sm:text-[9px] font-bold text-slate-500 uppercase">REST</span>
-                                        <span className="text-xs sm:text-base font-black text-blue-900">{timeSec}</span>
+                                        <span className="text-[11px] sm:text-sm font-black text-blue-900">{restTimeDisplay}</span>
                                     </div>
                                 </div>
                             </div>

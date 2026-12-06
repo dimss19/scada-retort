@@ -52,7 +52,7 @@ class EspMonitorController extends Controller
         ]);
 
         $lastSeen = Cache::get("device.{$selectedCode}.last_seen");
-        $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 30);
+        $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 10);
 
         $history = Cache::get("esp_telemetry_history_{$selectedCode}", []);
         $systemEvent = Cache::get("esp_latest_system_event_{$selectedCode}");
@@ -66,21 +66,17 @@ class EspMonitorController extends Controller
         // Default or cached pattern steps for this ESP logger
         $cachedPattern = Cache::get("esp_pattern_{$selectedCode}");
         if ($cachedPattern && isset($cachedPattern['steps'])) {
-            foreach ($cachedPattern['steps'] as &$step) {
-                if (isset($step['target_sv']) && $step['target_sv'] > 300) {
-                    $step['target_sv'] = (float)($step['target_sv'] / 10);
-                }
-            }
             $pattern = $cachedPattern;
         } else {
             $pattern = [
                 'time_unit' => 'MM.SS',
                 'pattern_number' => 0,
+                'pattern_end_state' => 'STOP',
                 'steps' => [
                     ['step_number' => 0, 'step_name' => 'Step 1', 'target_sv' => 117.0, 'duration' => 2, 'end_action' => 'CONT'],
                     ['step_number' => 1, 'step_name' => 'Step 2', 'target_sv' => 117.0, 'duration' => 35, 'end_action' => 'CONT'],
-                    ['step_number' => 2, 'step_name' => 'Step 2', 'target_sv' => 125.0, 'duration' => 3, 'end_action' => 'CONT'],
-                    ['step_number' => 3, 'step_name' => 'Step 3', 'target_sv' => 125.0, 'duration' => 100, 'end_action' => 'CONT'],
+                    ['step_number' => 2, 'step_name' => 'Step 3', 'target_sv' => 125.0, 'duration' => 3, 'end_action' => 'CONT'],
+                    ['step_number' => 3, 'step_name' => 'Step 4', 'target_sv' => 125.0, 'duration' => 100, 'end_action' => 'CONT'],
                 ]
             ];
         }
@@ -103,15 +99,26 @@ class EspMonitorController extends Controller
      */
     public function savePattern(Request $request, MqttService $mqttService)
     {
+        $validMmSs = static function (string $attribute, mixed $value, \Closure $fail): void {
+            if (((int) $value % 100) > 59) {
+                $fail('Format dua digit belakang durasi tidak boleh melebihi 59 (maks. 99.59).');
+            }
+        };
+
         $validated = $request->validate([
             'machine_code' => ['required', 'string'],
             'time_unit' => ['nullable', 'string', 'in:MM.SS,HH.MM'],
+            'start_condition' => ['nullable', 'string', 'in:SSV,SPV'],
+            'wait_width' => ['nullable', 'integer', 'min:0', 'max:9999'],
+            'wait_time' => ['nullable', 'integer', 'min:0', 'max:9960'],
             'pattern_number' => ['nullable', 'integer', 'min:0', 'max:9'],
+            'repetitions' => ['nullable', 'integer', 'min:0', 'max:10000'],
             'pattern_end_state' => ['nullable', 'string', 'in:STOP,HOLD,NEXT,PRE'],
+            'pid_group' => ['nullable', 'integer', 'min:0', 'max:7'],
             'steps' => ['required', 'array', 'min:1', 'max:20'],
             'steps.*.step_name' => ['nullable', 'string', 'max:50'],
-            'steps.*.target_sv' => ['required', 'numeric'],
-            'steps.*.duration' => ['required', 'numeric', 'min:0'],
+            'steps.*.target_sv' => ['required', 'numeric', 'min:-1999', 'max:9999'],
+            'steps.*.duration' => ['required', 'integer', 'min:0', 'max:9959', $validMmSs],
             'steps.*.end_action' => ['nullable', 'string', 'in:CONT,HOLD,STOP'],
         ]);
 
@@ -131,8 +138,13 @@ class EspMonitorController extends Controller
         $patternData = [
             'machine_code' => $machineCode,
             'time_unit' => $validated['time_unit'] ?? 'MM.SS',
-            'pattern_number' => $validated['pattern_number'] ?? 0,
+            'start_condition' => $validated['start_condition'] ?? 'SSV',
+            'wait_width' => (int) ($validated['wait_width'] ?? 20),
+            'wait_time' => (int) ($validated['wait_time'] ?? 0),
+            'pattern_number' => (int) ($validated['pattern_number'] ?? 0),
+            'repetitions' => (int) ($validated['repetitions'] ?? 0),
             'pattern_end_state' => $validated['pattern_end_state'] ?? 'STOP',
+            'pid_group' => (int) ($validated['pid_group'] ?? 0),
             'steps' => $steps,
             'updated_at' => now()->toIso8601String(),
         ];
@@ -168,7 +180,7 @@ class EspMonitorController extends Controller
             $sendPayload = function () use ($machineCode) {
                 $latest = Cache::get("esp_latest_telemetry_{$machineCode}");
                 $lastSeen = Cache::get("device.{$machineCode}.last_seen");
-                $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 30);
+                $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 10);
                 $history = Cache::get("esp_telemetry_history_{$machineCode}", []);
                 $seq = (int) Cache::get("esp_telemetry_seq_{$machineCode}", 0);
 
@@ -216,7 +228,7 @@ class EspMonitorController extends Controller
         $machineCode = $request->query('machine_code', 'RT-001');
         $latest = Cache::get("esp_latest_telemetry_{$machineCode}");
         $lastSeen = Cache::get("device.{$machineCode}.last_seen");
-        $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 30);
+        $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 10);
         $history = Cache::get("esp_telemetry_history_{$machineCode}", []);
         $seq = (int) Cache::get("esp_telemetry_seq_{$machineCode}", 0);
 

@@ -59,5 +59,16 @@ struct PatternStep {
   uint8_t  endAction; // 0=CONT, 1=HOLD, 2=STOP
 };
 
-bool tnlWritePattern(uint8_t patnNum, const PatternStep* steps, uint8_t stepCount, uint8_t timeUnit, uint8_t endState);
+struct PatternConfig {
+  uint8_t  timeUnit;       // 400201: 0=MM.SS, 1=HH.MM
+  uint8_t  startCondition; // 400202: 0=SSV, 1=SPV
+  uint16_t waitWidth;      // 400203: 0..9999
+  uint16_t waitTime;       // 400204: 0..9960 (MM.SS, 9960=CONT)
+  uint8_t  patternNumber;  // 400205: 0..9
+  uint16_t repetitions;    // 400206: 0..10000 (10000=CONT)
+  uint8_t  endState;       // 400207: 0=STOP, 1=HOLD, 2=NEXT, 3=PRE
+  uint8_t  pidGroup;       // 400208: 0..7
+};
+
+bool tnlWritePattern(const PatternConfig& pcfg, const PatternStep* steps, uint8_t stepCount);
 

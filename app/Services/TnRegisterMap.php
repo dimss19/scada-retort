@@ -5,7 +5,7 @@ namespace App\Services;
 class TnRegisterMap
 {
     public static array $modelFeatures = [
-        'TNS' => ['max_alarm' => 2, 'max_di' => 2, 'has_ct' => false, 'has_3rd_display' => false],
+        'TNS' => ['max_alarm' => 2, 'max_di' => 2, 'has_ct' => true, 'ct_count' => 1, 'has_3rd_display' => false],
         'TNH' => ['max_alarm' => 4, 'max_di' => 4, 'has_ct' => true, 'ct_count' => 1, 'has_3rd_display' => true],
         'TNL' => ['max_alarm' => 6, 'max_di' => 6, 'has_ct' => true, 'ct_count' => 2, 'has_3rd_display' => true],
     ];
@@ -35,18 +35,22 @@ class TnRegisterMap
     public static array $holdingGroups = [
         'operation' => [
             ['address' => 400001, 'offset' => 0, 'name' => 'run_stop', 'label' => 'RUN/STOP', 'min' => 0, 'max' => 1, 'default' => 1, 'options' => [0 => 'RUN', 1 => 'STOP']],
-            ['address' => 400002, 'offset' => 1, 'name' => 'auto_tuning', 'label' => 'Auto-Tuning', 'min' => 0, 'max' => 2, 'default' => 0, 'options' => [0 => 'OFF', 1 => 'AT1', 2 => 'AT2']],
+            ['address' => 400002, 'offset' => 1, 'name' => 'timer_pause', 'label' => 'Timer PAUS/CONT', 'min' => 0, 'max' => 1, 'default' => 0, 'options' => [0 => 'CONT', 1 => 'PAUS']],
             ['address' => 400003, 'offset' => 2, 'name' => 'auto_manual', 'label' => 'Auto/Manual', 'min' => 0, 'max' => 1, 'default' => 0, 'options' => [0 => 'AUTO', 1 => 'MANUAL']],
-            ['address' => 400004, 'offset' => 3, 'name' => 'manual_mv', 'label' => 'Manual MV', 'min' => -1000, 'max' => 1000, 'default' => 0],
+            ['address' => 400004, 'offset' => 3, 'name' => 'manual_mv', 'label' => 'Manual Heating MV', 'min' => 0, 'max' => 1000, 'default' => 0],
             ['address' => 400005, 'offset' => 4, 'name' => 'manual_cooling_mv', 'label' => 'Manual Cooling MV', 'min' => 0, 'max' => 1000, 'default' => 0],
             ['address' => 400006, 'offset' => 5, 'name' => 'set_value', 'label' => 'Target SV', 'min' => -1999, 'max' => 9999, 'default' => 0],
-            ['address' => 400007, 'offset' => 6, 'name' => 'operation_mode', 'label' => 'Operation Mode', 'min' => 0, 'max' => 1, 'default' => 0, 'options' => [0 => 'FIX', 1 => 'PROG']],
-            ['address' => 400008, 'offset' => 7, 'name' => 'control_mode', 'label' => '2-DOF Mode', 'min' => 0, 'max' => 2, 'default' => 0, 'options' => [0 => 'PID.S', 1 => 'PID.F', 2 => 'PID.M']],
+            ['address' => 400007, 'offset' => 6, 'name' => 'operation_mode', 'label' => 'Operation Mode', 'min' => 0, 'max' => 1, 'default' => 1, 'options' => [0 => 'FIX', 1 => 'PROG']],
+            ['address' => 400008, 'offset' => 7, 'name' => 'pid_2dof_select', 'label' => '2-DOF PID Control', 'min' => 0, 'max' => 1, 'default' => 1, 'options' => [0 => 'OFF', 1 => 'ON']],
+        ],
+        'pid' => [
+            ['address' => 400101, 'offset' => 100, 'name' => 'at_execute', 'label' => 'Auto-Tuning Execute', 'min' => 0, 'max' => 1, 'default' => 0, 'options' => [0 => 'OFF', 1 => 'ON']],
+            ['address' => 400102, 'offset' => 101, 'name' => 'at_mode', 'label' => 'Auto-Tuning Mode', 'min' => 0, 'max' => 1, 'default' => 0, 'options' => [0 => 'TUN1', 1 => 'TUN2']],
         ],
         'pattern' => [
             ['address' => 400201, 'offset' => 200, 'name' => 'time_unit', 'label' => 'Time Unit', 'options' => [0 => 'MM.SS', 1 => 'HH.MM']],
             ['address' => 400202, 'offset' => 201, 'name' => 'start_condition', 'label' => 'Start Condition', 'options' => [0 => 'SSV', 1 => 'SPV']],
-            ['address' => 400203, 'offset' => 202, 'name' => 'wait_width', 'label' => 'Wait Width', 'min' => 0, 'max' => 999],
+            ['address' => 400203, 'offset' => 202, 'name' => 'wait_width', 'label' => 'Wait Width', 'min' => 0, 'max' => 9999],
             ['address' => 400204, 'offset' => 203, 'name' => 'wait_time', 'label' => 'Wait Time', 'min' => 0, 'max' => 9960],
             ['address' => 400205, 'offset' => 204, 'name' => 'pattern_number', 'label' => 'Pattern Number', 'min' => 0, 'max' => 9],
             ['address' => 400206, 'offset' => 205, 'name' => 'repetitions', 'label' => 'Repetitions', 'min' => 0, 'max' => 10000],
@@ -54,7 +58,6 @@ class TnRegisterMap
             ['address' => 400208, 'offset' => 207, 'name' => 'pid_select', 'label' => 'PID Select', 'min' => 0, 'max' => 7],
             ['address' => 400209, 'offset' => 208, 'name' => 'step_quantity', 'label' => 'Step Quantity', 'min' => 0, 'max' => 20],
         ],
-        // Additional groups can be added here as needed for config sync
     ];
 
     public static function decodeStatusFlag($value)

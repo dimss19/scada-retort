@@ -6,7 +6,7 @@ import TnFaceplateDisplay from '@/Components/Tn/TnFaceplateDisplay';
 import RetortThermalChart from '@/Components/Tn/RetortThermalChart';
 import ProcessDetailView from '@/Components/History/ProcessDetailView';
 import EspPatternEditor from '@/Components/Esp/EspPatternEditor';
-import { calculateLethality, EspTelemetryData } from '@/Components/Esp/EspMonitoringPanel';
+import { EspTelemetryData } from '@/Components/Esp/EspMonitoringPanel';
 import { ShieldCheck, Flame, Wifi, WifiOff, AlertTriangle, X, Download, Eye, Trash2, MoreVertical, Calendar, Clock, FileText, CheckCircle2 } from 'lucide-react';
 
 interface DeviceItem {
@@ -78,7 +78,6 @@ export default function EspMonitor({
     const [history, setHistory] = useState<any[]>(initialHistory);
     const [isOnline, setIsOnline] = useState<boolean>(initialIsOnline);
     const [wdtAlert, setWdtAlert] = useState(systemEvent);
-    const [f0, setF0] = useState<number>(0);
     const lastUpdateRef = useRef<number>(Date.now());
 
     // Historian states
@@ -99,7 +98,7 @@ export default function EspMonitor({
         setIsOnline(true);
         setTelemetry(data);
 
-        // Add to history for chart & logs
+        // Add to history for chart & logs (simpan sampai 1800 titik ≈ 30 menit)
         const historyEntry = {
             pv: data.pv ?? data.actual ?? 0,
             sv: data.sv ?? data.setting ?? 121.1,
@@ -107,14 +106,10 @@ export default function EspMonitor({
             phase: data.phase ?? 'IDLE',
             created_at: data.ts ?? data.recorded_at ?? new Date().toISOString(),
         };
-        setHistory(prev => [...prev.slice(-120), historyEntry]);
-
-        // Accumulate F0 lethality if temperature >= 100 C
-        const temp = Number(data.pv ?? data.actual ?? 0);
-        if (temp >= 100.0) {
-            const lethality = calculateLethality(temp);
-            setF0(prev => prev + (lethality / 60));
-        }
+        setHistory(prev => {
+            const next = [...prev.slice(-1799), historyEntry];
+            return next;
+        });
     };
 
     // Primary: Real-time Server-Sent Events (SSE) Stream from Laravel
@@ -185,7 +180,7 @@ export default function EspMonitor({
         // Fallback polling: jalan tiap 2 detik BILA push macet (>3.5 detik
         // tanpa pesan) ATAU SSE tertutup — data tetap auto-refresh.
         const pollInterval = setInterval(async () => {
-            if (Date.now() - lastUpdateRef.current > 30000) {
+            if (Date.now() - lastUpdateRef.current > 10000) {
                 setIsOnline(false);
             }
 
@@ -240,6 +235,17 @@ export default function EspMonitor({
         const pNum = telemetry.pattern ?? (telemetry.ps ? parseInt(telemetry.ps.split('.')[0], 10) : 0);
         const sNum = telemetry.step ?? (telemetry.ps ? parseInt(telemetry.ps.split('.')[1], 10) : 0);
 
+        const rawPhase = String(telemetry.phase ?? 'IDLE').toUpperCase();
+        const mappedPhase = rawPhase.includes('HOLD') || rawPhase.includes('STERIL')
+            ? 'Holding'
+            : rawPhase.includes('HEAT')
+              ? 'Heating'
+              : rawPhase.includes('COOL')
+                ? 'Cooling'
+                : rawPhase.includes('ALARM')
+                  ? 'Alarm'
+                  : (isRunning ? 'Running' : 'Waiting');
+
         return {
             actualTemperature: pvVal !== null ? Number(pvVal) : null,
             targetTemperature: svVal !== null ? Number(svVal) : 121.1,
@@ -249,10 +255,14 @@ export default function EspMonitor({
             automatic: true,
             heatingActive: mvVal > 0,
             coolingActive: false,
+            out1Active: mvVal > 0,
+            out2Active: false,
+            atRunning: false,
             sensorFault: null,
             activeAlarms: [],
+            activeEvents: [],
             alarmActive: false,
-            phase: (isRunning ? 'Running' : 'Waiting') as any,
+            phase: mappedPhase as any,
             pattern: pNum,
             step: sNum,
             processTime: parseTimeDigits(telemetry.tot),
@@ -865,10 +875,11 @@ export default function EspMonitor({
                                                 <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                                                     <button
                                                         type="button"
-                                                        onClick={() => setSelectedBatch(h)}
-                                                        className="flex-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-black py-2.5 px-3 transition-colors text-center"
+                                                        disabled={!h.end_time}
+                                                        onClick={() => h.end_time && setSelectedBatch(h)}
+                                                        className="flex-1 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-xs font-black py-2.5 px-3 transition-colors text-center"
                                                     >
-                                                        Lihat Detail
+                                                        {h.end_time ? 'Lihat Detail' : 'Sedang Berjalan'}
                                                     </button>
                                                     <button
                                                         type="button"

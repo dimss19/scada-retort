@@ -11,7 +11,9 @@ import {
 import {
     getSharedBrowserConnection,
     setRunStopViaBrowser,
+    resetAlarmViaBrowser,
     modbusWriteSingleCoil,
+    modbusWriteSingleRegister,
 } from '@/Components/Tn/webSerialModbus';
 
 interface Props extends PageProps {
@@ -29,7 +31,7 @@ type MonitorTab = 'monitor' | 'scada';
 
 export default function Monitor({ controller, latestReading: initialReading }: Props) {
     const pollIntervalMs = Math.max(1000, controller.polling_interval ?? 1000);
-    const staleAfterMs = Math.max(60000, pollIntervalMs * 10);
+    const staleAfterMs = Math.max(10000, pollIntervalMs * 10);
     const getReadingTimestamp = (value: any) => value?.created_at ?? value?.timestamp ?? null;
     const timestampToMs = (timestamp: any): number | false => {
         if (!timestamp) return false;
@@ -174,6 +176,7 @@ export default function Monitor({ controller, latestReading: initialReading }: P
                 out2_active: event.out2_active,
                 alarms: event.alarms,
                 alarm_bits: event.alarm_bits,
+                event_bits: event.event_bits,
                 pattern_current: event.pattern_current,
                 step_current: event.step_current,
                 process_time: event.process_time,
@@ -245,16 +248,15 @@ export default function Monitor({ controller, latestReading: initialReading }: P
 
     const sendCommand = (kind: 'run' | 'stop' | 'reset') => {
         if (commandPending) return;
-        // Jika USB sudah terhubung langsung via Chrome (dipilih di bar atas /
-        // modal pin-test), kirim perintah via Web Serial — tidak lewat VPS.
+        // Jika USB sudah terhubung langsung via Chrome, kirim perintah via Web Serial — tidak lewat VPS.
         const shared = getSharedBrowserConnection();
         if (shared && (kind === 'run' || kind === 'stop' || kind === 'reset')) {
             setCommandPending(kind);
             (async () => {
                 try {
-                    const slave = (controller as any).slave_id ?? shared.slave;
+                    const slave = shared.slave ?? (controller as any).slave_id ?? 1;
                     if (kind === 'reset') {
-                        await modbusWriteSingleCoil(shared.port, slave, 2, true);
+                        await resetAlarmViaBrowser(shared.port, slave);
                     } else {
                         await setRunStopViaBrowser(shared.port, slave, kind === 'run');
                     }
@@ -275,6 +277,70 @@ export default function Monitor({ controller, latestReading: initialReading }: P
             preserveScroll: true,
             preserveState: true,
             onFinish: () => setCommandPending(null),
+        });
+    };
+
+    const handleSetSv = (svValue: number) => {
+        if (!Number.isFinite(svValue)) return;
+        const shared = getSharedBrowserConnection();
+        if (shared) {
+            (async () => {
+                try {
+                    const slave = shared.slave ?? (controller as any).slave_id ?? 1;
+                    const dp = Math.max(0, Math.min(3, Number(reading?.decimal_point ?? 0)));
+                    const rawSv = Math.round(svValue * Math.pow(10, dp));
+                    await modbusWriteSingleRegister(shared.port, slave, 5, rawSv);
+                } catch (e: any) {
+                    alert(`Gagal mengubah SV via USB: ${e?.message || e}`);
+                }
+            })();
+            return;
+        }
+        if (!isOnline) return;
+        router.post(route('tn.cmd.setsv', controller.id), { sv: svValue }, {
+            preserveScroll: true,
+            preserveState: true,
+        });
+    };
+
+    const handleAutoTune = () => {
+        if (!confirm('Jalankan Auto-Tuning (AT) pada controller TN?')) return;
+        const shared = getSharedBrowserConnection();
+        if (shared) {
+            (async () => {
+                try {
+                    const slave = shared.slave ?? (controller as any).slave_id ?? 1;
+                    await modbusWriteSingleCoil(shared.port, slave, 1, true);
+                } catch (e: any) {
+                    alert(`Gagal menjalankan Auto-Tune via USB: ${e?.message || e}`);
+                }
+            })();
+            return;
+        }
+        if (!isOnline) return;
+        router.post(route('tn.cmd.autotune', controller.id), {}, {
+            preserveScroll: true,
+            preserveState: true,
+        });
+    };
+
+    const handleSetMode = (manual: boolean) => {
+        const shared = getSharedBrowserConnection();
+        if (shared) {
+            (async () => {
+                try {
+                    const slave = shared.slave ?? (controller as any).slave_id ?? 1;
+                    await modbusWriteSingleRegister(shared.port, slave, 2, manual ? 1 : 0);
+                } catch (e: any) {
+                    alert(`Gagal mengubah mode AUTO/MANUAL via USB: ${e?.message || e}`);
+                }
+            })();
+            return;
+        }
+        if (!isOnline) return;
+        router.post(route('tn.cmd.setmode', controller.id), { manual }, {
+            preserveScroll: true,
+            preserveState: true,
         });
     };
 
@@ -300,6 +366,9 @@ export default function Monitor({ controller, latestReading: initialReading }: P
             onRun={() => sendCommand('run')}
             onStop={() => sendCommand('stop')}
             onResetAlarm={() => sendCommand('reset')}
+            onSetSv={handleSetSv}
+            onAutoTune={handleAutoTune}
+            onSetMode={handleSetMode}
         />
     );
 }

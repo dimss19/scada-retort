@@ -9,8 +9,12 @@ export interface RetortTelemetry {
     automatic: boolean;
     heatingActive: boolean;
     coolingActive: boolean;
+    out1Active?: boolean;
+    out2Active?: boolean;
+    atRunning?: boolean;
     sensorFault: string | null;
     activeAlarms: string[];
+    activeEvents?: string[];
     alarmActive: boolean;
     phase: RetortPhase;
     pattern: number | null;
@@ -55,16 +59,27 @@ export function getAlarmIds(reading: any): string[] {
 
     if (reading.alarms && typeof reading.alarms === 'object') {
         return Object.entries(reading.alarms)
-            .filter(([, active]) => Boolean(active))
+            .filter(([key, active]) => Boolean(active) && /^al[1-6]$/i.test(key))
             .map(([key]) => key.toUpperCase());
     }
 
     const bits = Number(reading.alarm_bits ?? 0);
     if (!Number.isFinite(bits)) return [];
 
-    return Array.from({ length: 7 }, (_, index) => index)
+    // TN Series mendukung maksimal 6 Alarm (AL1..AL6, 04_Input_Register.md / 13_Alarm_Output.md)
+    return Array.from({ length: 6 }, (_, index) => index)
         .filter((index) => (bits & (1 << index)) !== 0)
         .map((index) => `AL${index + 1}`);
+}
+
+export function getEventIds(reading: any): string[] {
+    if (!reading) return [];
+    const bits = Number(reading.event_bits ?? 0);
+    if (!Number.isFinite(bits)) return [];
+    // TN Series mendukung 10 Event (EV0..EV9, 301011 / 12_Event_Parameter.md)
+    return Array.from({ length: 10 }, (_, index) => index)
+        .filter((index) => (bits & (1 << index)) !== 0)
+        .map((index) => `EV${index}`);
 }
 
 export function buildRetortTelemetry(reading: any, isOnline: boolean): RetortTelemetry {
@@ -75,61 +90,48 @@ export function buildRetortTelemetry(reading: any, isOnline: boolean): RetortTel
     const coolingPercent = toOutputPercent(reading?.cooling_mv);
     const isAutoActive = reading && (reading.auto_manual === false || reading.auto_manual === 0 || reading.auto_manual === '0' || reading.auto_manual === 'false');
 
-    // In TN controller Modbus: Bit 8 of 301008 is STOP indicator (1: STOP, 0: RUN).
-    // Bit 0 of 301008 is PROG indicator (1: Program RUN).
+    // TN Modbus (301008 bit 8): 1 = STOP, 0 = RUN. Hormati bit hardware secara langsung.
     const isExplicitStop = reading?.run_status === true || reading?.run_status === 1 || reading?.run_status === '1' || reading?.run_status === 'true';
-    const isExplicitRun = reading?.run_status === false || reading?.run_status === 0 || reading?.run_status === '0' || reading?.run_status === 'false' || reading?.prog_status === true || reading?.prog_status === 1;
+    const isExplicitRun = reading?.run_status === false || reading?.run_status === 0 || reading?.run_status === '0' || reading?.run_status === 'false';
 
-    // Check if MV is 100% or process is actively running (timer elapsed, heating output active)
-    const isMv100 = heatingPercent !== null && heatingPercent >= 100;
-    const isProcessActive = Boolean(
-        isMv100 ||
-        (typeof reading?.process_time === 'number' && reading.process_time > 0) ||
-        reading?.out1_active ||
-        reading?.out2_active ||
-        (heatingPercent !== null && heatingPercent > 0) ||
-        (coolingPercent !== null && coolingPercent > 0)
-    );
-
-    let isStopActive = false;
-    if (isExplicitRun || isMv100) {
-        isStopActive = false;
-    } else if (isExplicitStop && !isMv100 && (!reading?.process_time || reading?.process_time === 0)) {
-        isStopActive = true;
-    } else if (isExplicitStop) {
-        isStopActive = !isProcessActive;
-    } else {
-        // Fallback only if no explicit status bit received from controller
-        isStopActive = Boolean(
-            !reading ||
-            ((heatingPercent === null || heatingPercent === 0) &&
-             (coolingPercent === null || coolingPercent === 0) &&
-             !reading?.out1_active &&
-             !reading?.out2_active &&
-             (!reading?.process_time || reading?.process_time === 0))
+    let isRunActive = false;
+    if (isExplicitStop) {
+        isRunActive = false;
+    } else if (isExplicitRun) {
+        isRunActive = true;
+    } else if (reading) {
+        isRunActive = Boolean(
+            (heatingPercent !== null && heatingPercent > 0) ||
+            (coolingPercent !== null && coolingPercent > 0) ||
+            reading.out1_active ||
+            reading.out2_active
         );
     }
 
-    const isRunActive = Boolean(reading && !isStopActive);
-    const running = Boolean(isOnline && reading && (isRunActive || isMv100 || isProcessActive));
+    const running = Boolean(isOnline && reading && isRunActive);
     const automatic = Boolean(reading && isAutoActive);
-    const heatingActive = Boolean(running && (reading?.out1_active || (heatingPercent ?? 0) > 0));
-    const coolingActive = Boolean(running && (reading?.out2_active || (coolingPercent ?? 0) > 0));
+    const out1Active = Boolean(reading?.out1_active);
+    const out2Active = Boolean(reading?.out2_active);
+    const atRunning = Boolean(reading?.at_running);
+    const heatingActive = Boolean(running && (out1Active || (heatingPercent ?? 0) > 0));
+    const coolingActive = Boolean(running && (out2Active || (coolingPercent ?? 0) > 0));
     const sensorFault = typeof reading?.pv === 'number' ? SENSOR_FAULTS[reading.pv] ?? null : null;
     const activeAlarms = getAlarmIds(reading);
+    const activeEvents = getEventIds(reading);
     const alarmActive = Boolean(sensorFault || activeAlarms.length > 0);
 
+    // Cek Holding (PV dalam ±1°C dari SV) SEBELUM Heating agar saat sterilisasi tidak terkunci di 'Heating'
     let phase: RetortPhase = 'Waiting';
     if (!isOnline) phase = 'Offline';
     else if (alarmActive) phase = 'Alarm';
     else if (!running) phase = 'Waiting';
     else if (coolingActive) phase = 'Cooling';
-    else if (heatingActive) phase = 'Heating';
     else if (
         actualTemperature !== null
         && targetTemperature !== null
-        && Math.abs(actualTemperature - targetTemperature) <= 1
+        && Math.abs(actualTemperature - targetTemperature) <= 1.0
     ) phase = 'Holding';
+    else if (heatingActive) phase = 'Heating';
     else phase = 'Running';
 
     return {
@@ -141,8 +143,12 @@ export function buildRetortTelemetry(reading: any, isOnline: boolean): RetortTel
         automatic,
         heatingActive,
         coolingActive,
+        out1Active,
+        out2Active,
+        atRunning,
         sensorFault,
         activeAlarms,
+        activeEvents,
         alarmActive,
         phase,
         pattern: typeof reading?.pattern_current === 'number' ? reading.pattern_current : null,
@@ -224,17 +230,93 @@ export interface RetortStepSegment {
     isHolding: boolean;
 }
 
+export interface F0Options {
+    tRef?: number;
+    z?: number;
+    threshold?: number;
+    maxGapSeconds?: number;
+}
+
 /**
- * Calculates F0 sterilization lethality value given temperature history
- * F0 = sum(dt_minutes * 10^((T - 121.11) / 10)) for T >= 100°C
+ * Perhitungan F0 sesuai docs/F0_CALCULATION_FORMULA.md (Trapezoidal Rule berbasis timestamp aktual).
+ * - Menolak sensor fault (31000 / 30000 / -30000) -> L = 0
+ * - Sort kronologis ascending; n < 2 -> 0.00
+ * - Skip interval dt <= 0 atau dt > maxGapSeconds (120s)
  */
-export function calculateF0(temperatures: number[], intervalSeconds: number = 1): number {
-    let f0 = 0;
-    const dtMinutes = intervalSeconds / 60;
-    for (const temp of temperatures) {
-        if (temp >= 100) {
-            f0 += dtMinutes * Math.pow(10, (temp - 121.1) / 10);
+export function calculateF0FromLogs(logs: any[], options: F0Options = {}): number {
+    if (!Array.isArray(logs) || logs.length < 2) return 0;
+
+    const tRef = options.tRef ?? 121.1;
+    const z = options.z ?? 10.0;
+    const threshold = options.threshold ?? 100.0;
+    const maxGapSeconds = options.maxGapSeconds ?? 120.0;
+
+    const points: Array<{ ts: number; L: number }> = [];
+    let fallbackSeq = 0;
+
+    for (const log of logs) {
+        if (!log || typeof log !== 'object') continue;
+        const rawPv = Number(log.pv ?? log.actual ?? 0);
+        const rawInt = Math.round(rawPv);
+        const isFault = rawInt === 31000 || rawInt === 30000 || rawInt === -30000;
+
+        let temp: number | null = null;
+        if (!isFault && Number.isFinite(rawPv)) {
+            const dp = Math.max(0, Math.min(3, Math.trunc(Number(log.decimal_point ?? 0) || 0)));
+            let pv = dp > 0 ? rawPv / Math.pow(10, dp) : rawPv;
+            if (pv > 300) pv /= 10;
+            if (Number.isFinite(pv) && pv > -250 && pv < 500) {
+                temp = pv;
+            }
         }
+
+        const tsRaw = log.created_at ?? log.recorded_at ?? log.timestamp ?? null;
+        let tsSec = NaN;
+        if (tsRaw !== null && tsRaw !== '') {
+            const ms = new Date(typeof tsRaw === 'string' ? tsRaw.replace(' ', 'T') : tsRaw).getTime();
+            if (Number.isFinite(ms)) tsSec = ms / 1000;
+        }
+        if (!Number.isFinite(tsSec)) {
+            tsSec = fallbackSeq;
+        }
+        fallbackSeq++;
+
+        const L = temp !== null && temp >= threshold ? Math.pow(10, (temp - tRef) / z) : 0;
+        points.push({ ts: tsSec, L });
+    }
+
+    if (points.length < 2) return 0;
+    points.sort((a, b) => a.ts - b.ts);
+
+    let f0 = 0;
+    for (let i = 1; i < points.length; i++) {
+        const dtSec = points[i].ts - points[i - 1].ts;
+        if (dtSec <= 0 || dtSec > maxGapSeconds) continue;
+        f0 += ((points[i - 1].L + points[i].L) / 2) * (dtSec / 60);
+    }
+
+    return Math.round(f0 * 100) / 100;
+}
+
+/**
+ * Backward-compatible Trapezoidal F0 for uniform-interval temperature arrays.
+ */
+export function calculateF0(temperatures: number[], intervalSeconds: number = 1, options: F0Options = {}): number {
+    if (!Array.isArray(temperatures) || temperatures.length < 2) return 0;
+    const tRef = options.tRef ?? 121.1;
+    const z = options.z ?? 10.0;
+    const threshold = options.threshold ?? 100.0;
+    const dtMinutes = intervalSeconds / 60;
+    if (dtMinutes <= 0) return 0;
+
+    const lethality = (t: number) => {
+        if (!Number.isFinite(t) || t === 31000 || t === 30000 || t === -30000 || t >= 500) return 0;
+        return t >= threshold ? Math.pow(10, (t - tRef) / z) : 0;
+    };
+
+    let f0 = 0;
+    for (let i = 1; i < temperatures.length; i++) {
+        f0 += ((lethality(temperatures[i - 1]) + lethality(temperatures[i])) / 2) * dtMinutes;
     }
     return Math.round(f0 * 100) / 100;
 }
@@ -263,7 +345,7 @@ export function segmentThermalSteps(readings: any[]): RetortStepSegment[] {
 
             const maxTemp = temps.length > 0 ? Math.max(...temps) : 0;
             const avgTemp = temps.length > 0 ? temps.reduce((a, b) => a + b, 0) / temps.length : 0;
-            const f0Val = calculateF0(temps, 1);
+            const f0Val = calculateF0FromLogs(slice);
 
             let category: 'CUT' | 'HOLD' | 'COOL' | 'STEP' = 'STEP';
             let stepName = `Step ${currentStep}`;

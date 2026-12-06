@@ -65,8 +65,13 @@ class MqttService
                 'machine_id' => $machineCode,
                 'steps' => $steps,
                 'time_unit' => $patternData['time_unit'] ?? 'MM.SS',
-                'pattern_number' => $patternData['pattern_number'] ?? 0,
+                'start_condition' => $patternData['start_condition'] ?? 'SSV',
+                'wait_width' => (int) ($patternData['wait_width'] ?? 20),
+                'wait_time' => (int) ($patternData['wait_time'] ?? 0),
+                'pattern_number' => (int) ($patternData['pattern_number'] ?? 0),
+                'repetitions' => (int) ($patternData['repetitions'] ?? 0),
                 'pattern_end_state' => $patternData['pattern_end_state'] ?? 'STOP',
+                'pid_group' => (int) ($patternData['pid_group'] ?? 0),
                 'timestamp' => now()->toIso8601String(),
             ];
 

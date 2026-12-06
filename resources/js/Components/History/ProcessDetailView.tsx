@@ -13,7 +13,7 @@ import {
     CheckCircle2,
 } from 'lucide-react';
 import RetortThermalChart from '@/Components/Tn/RetortThermalChart';
-import { calculateF0 } from '@/Pages/Tn/retortTelemetry';
+import { calculateF0FromLogs } from '@/Pages/Tn/retortTelemetry';
 import { compareF0 } from './historyHelpers';
 
 export interface ProcessBatchItem {
@@ -89,12 +89,30 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
         ? rawMachineTitle
         : rawMachineTitle.replace(/Retort TNS/gi, 'TN').replace(/TNS Controller/gi, 'TN').replace(/^TNS$/i, 'TN');
 
-    // Target SV detection from logs
+    // Normalisasi PV/SV/MV konsisten (tolak sensor error 31000/30000/-30000, TN MV 0..1000 -> 0..100%)
+    const normalizeTemp = (raw: any, dpRaw: any): number | null => {
+        const num = Number(raw ?? 0);
+        const intVal = Math.round(num);
+        if (!Number.isFinite(num) || intVal === 31000 || intVal === 30000 || intVal === -30000) return null;
+        const dp = Math.max(0, Math.min(3, Math.trunc(Number(dpRaw ?? 0) || 0)));
+        let v = dp > 0 ? num / Math.pow(10, dp) : num;
+        if (v > 300) v /= 10.0;
+        return v;
+    };
+
+    const normalizeMvPercent = (l: any): number => {
+        const rawMv = Number(l.heating_mv ?? l.mv ?? 0);
+        if (!Number.isFinite(rawMv)) return 0;
+        const pct = isEsp ? rawMv : rawMv / 10.0;
+        return Math.max(0, Math.min(100, pct));
+    };
+
+    // Target SV detection from logs (scaled by decimal_point)
     const targetSv = useMemo(() => {
         if (!logs.length) return 121.0;
         const last = logs[logs.length - 1];
-        const val = Number(last.sv ?? last.setting ?? 121.0);
-        return val > 40 ? val : 121.0;
+        const val = normalizeTemp(last.sv ?? last.setting ?? 121.0, last.decimal_point);
+        return val !== null && val > 40 ? val : 121.0;
     }, [logs]);
 
     // Pagination for logs table
@@ -189,18 +207,14 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
         let maxPvIdx = 0;
 
         logs.forEach((l, i) => {
-            const rawPv = Number(l.pv ?? l.actual ?? 0);
-            const dp = Number(l.decimal_point ?? 0);
-            let pv = dp > 0 ? rawPv / Math.pow(10, dp) : rawPv;
-            if (pv > 300) pv = pv / 10.0;
+            const pv = normalizeTemp(l.pv ?? l.actual ?? 0, l.decimal_point) ?? 0;
             pvPoints.push(pv);
             if (pv > maxPv) {
                 maxPv = pv;
                 maxPvIdx = i;
             }
 
-            const mv = Number(l.heating_mv ?? l.mv ?? 0);
-            mvPoints.push(Math.max(0, Math.min(100, mv)));
+            mvPoints.push(normalizeMvPercent(l));
         });
 
         // 3. Draw Target SV Line (Dashed Amber)
@@ -384,11 +398,8 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
         let validPvCount = 0;
 
         logs.forEach((l) => {
-            const rawPv = Number(l.pv ?? l.actual ?? 0);
-            const dp = Number(l.decimal_point ?? 0);
-            let pv = dp > 0 ? rawPv / Math.pow(10, dp) : rawPv;
-            if (pv > 300) pv = pv / 10.0;
-            if (pv > 0) {
+            const pv = normalizeTemp(l.pv ?? l.actual ?? 0, l.decimal_point);
+            if (pv !== null && pv > 0) {
                 if (pv > maxPv) maxPv = pv;
                 if (pv < minPv) minPv = pv;
                 sumPv += pv;
@@ -401,19 +412,8 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
         return { maxPv, minPv, avgPv };
     }, [logs]);
 
-    // F0 sistem otomatis dari logs (mapping pv/dp sama seperti statsData)
-    const systemF0 = useMemo(() => {
-        const temps = logs
-            .map((l) => {
-                const rawPv = Number(l.pv ?? l.actual ?? 0);
-                const dp = Number(l.decimal_point ?? 0);
-                let pv = dp > 0 ? rawPv / Math.pow(10, dp) : rawPv;
-                if (pv > 300) pv = pv / 10.0;
-                return pv;
-            })
-            .filter((pv) => pv > 0);
-        return calculateF0(temps, 1);
-    }, [logs]);
+    // F0 sistem otomatis sesuai docs/F0_CALCULATION_FORMULA.md (Trapezoidal Rule berbasis timestamp)
+    const systemF0 = useMemo(() => calculateF0FromLogs(logs), [logs]);
 
     const isVerified = batch.verification_status === 'verified';
 
@@ -431,25 +431,20 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
         const chartDataUrl = generateThermalChartDataUrl();
 
         const rows = logs.map((l, idx) => {
-            const rawPv = Number(l.pv ?? l.actual ?? 0);
-            const dp = Number(l.decimal_point ?? 0);
-            let pv = dp > 0 ? rawPv / Math.pow(10, dp) : rawPv;
-            if (pv > 300) pv = pv / 10.0;
-
-            const rawSv = Number(l.sv ?? l.setting ?? 121.0);
-            let sv = dp > 0 ? rawSv / Math.pow(10, dp) : rawSv;
-            if (sv > 300) sv = sv / 10.0;
-
-            const mv = Number(l.heating_mv ?? l.mv ?? 0);
-            const phase = l.phase_name || l.phase || (pv >= (sv - 2) ? 'Sterilisasi (Holding)' : (pv > 40 ? 'Heating (Pemanasan)' : 'Idle / Cooling'));
+            const pv = normalizeTemp(l.pv ?? l.actual ?? 0, l.decimal_point);
+            const sv = normalizeTemp(l.sv ?? l.setting ?? 121.0, l.decimal_point);
+            const mv = normalizeMvPercent(l);
+            const pvNum = pv ?? 0;
+            const svNum = sv ?? 121.0;
+            const phase = l.phase_name || l.phase || (pvNum >= (svNum - 2) ? 'Sterilisasi (Holding)' : (pvNum > 40 ? 'Heating (Pemanasan)' : 'Idle / Cooling'));
             const timeStr = l.created_at ? new Date(l.created_at).toLocaleTimeString('id-ID') : `--:${idx}`;
 
             return {
                 no: idx + 1,
                 time: timeStr,
-                pv: pv.toFixed(1),
-                sv: sv.toFixed(1),
-                mv: `${mv.toFixed(0)}%`,
+                pv: pv !== null ? pv.toFixed(1) : 'ERR',
+                sv: sv !== null ? sv.toFixed(1) : '-',
+                mv: `${mv.toFixed(1)}%`,
                 phase,
             };
         });
@@ -827,25 +822,20 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
         const chartDataUrl = generateThermalChartDataUrl();
 
         const rows = logs.map((l, idx) => {
-            const rawPv = Number(l.pv ?? l.actual ?? 0);
-            const dp = Number(l.decimal_point ?? 0);
-            let pv = dp > 0 ? rawPv / Math.pow(10, dp) : rawPv;
-            if (pv > 300) pv = pv / 10.0;
-
-            const rawSv = Number(l.sv ?? l.setting ?? 121.0);
-            let sv = dp > 0 ? rawSv / Math.pow(10, dp) : rawSv;
-            if (sv > 300) sv = sv / 10.0;
-
-            const mv = Number(l.heating_mv ?? l.mv ?? 0);
-            const phase = l.phase_name || l.phase || (pv >= (sv - 2) ? 'Sterilisasi (Holding)' : (pv > 40 ? 'Heating' : 'Cooling'));
+            const pv = normalizeTemp(l.pv ?? l.actual ?? 0, l.decimal_point);
+            const sv = normalizeTemp(l.sv ?? l.setting ?? 121.0, l.decimal_point);
+            const mv = normalizeMvPercent(l);
+            const pvNum = pv ?? 0;
+            const svNum = sv ?? 121.0;
+            const phase = l.phase_name || l.phase || (pvNum >= (svNum - 2) ? 'Sterilisasi (Holding)' : (pvNum > 40 ? 'Heating' : 'Cooling'));
             const timeStr = l.created_at ? new Date(l.created_at).toLocaleTimeString('id-ID') : `--:${idx}`;
 
             return `<tr>
                 <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: center; mso-number-format:'0';">${idx + 1}</td>
                 <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: center; mso-number-format:'\\@';">${timeStr}</td>
-                <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; color: #1d4ed8; font-weight: bold; mso-number-format:'0\\.0';">${pv.toFixed(1)}</td>
-                <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; color: #b45309; font-weight: bold; mso-number-format:'0\\.0';">${sv.toFixed(1)}</td>
-                <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; color: #ea580c; mso-number-format:'0%';">${mv.toFixed(0)}%</td>
+                <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; color: #1d4ed8; font-weight: bold; mso-number-format:'0\\.0';">${pv !== null ? pv.toFixed(1) : 'ERR'}</td>
+                <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; color: #b45309; font-weight: bold; mso-number-format:'0\\.0';">${sv !== null ? sv.toFixed(1) : '-'}</td>
+                <td style="padding: 5px; border: 1px solid #cbd5e1; text-align: right; color: #ea580c; mso-number-format:'0\\.0%';">${mv.toFixed(1)}%</td>
                 <td style="padding: 5px; border: 1px solid #cbd5e1; mso-number-format:'\\@';">${phase}</td>
             </tr>`;
         }).join('');
@@ -965,13 +955,24 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
         <div className="space-y-6">
             {/* Top Toolbar */}
             <div className="flex items-center justify-between gap-4">
-                <Link
-                    href={route('historian.index')}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-black text-slate-700 hover:bg-slate-50 transition-all shadow-sm"
-                >
-                    <ChevronLeft size={16} />
-                    <span>Kembali ke History</span>
-                </Link>
+                {onBack ? (
+                    <button
+                        type="button"
+                        onClick={onBack}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-black text-slate-700 hover:bg-slate-50 transition-all shadow-sm cursor-pointer"
+                    >
+                        <ChevronLeft size={16} />
+                        <span>Kembali ke History</span>
+                    </button>
+                ) : (
+                    <Link
+                        href={route('historian.index')}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-black text-slate-700 hover:bg-slate-50 transition-all shadow-sm"
+                    >
+                        <ChevronLeft size={16} />
+                        <span>Kembali ke History</span>
+                    </Link>
+                )}
 
                 {/* Download Dropdown */}
                 <div className="relative">
@@ -1176,6 +1177,7 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
                     targetSv={targetSv}
                     height={380}
                     isRunning={Boolean(batch.end_time === null)}
+                    showZones={true}
                 />
             </section>
 
@@ -1238,15 +1240,9 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
                                 </tr>
                             ) : (
                                 paginatedLogs.map((log, index) => {
-                                    const rawPv = Number(log.pv ?? log.actual ?? 0);
-                                    const dp = Number(log.decimal_point ?? 0);
-                                    const pv = dp > 0 ? rawPv / Math.pow(10, dp) : rawPv;
-
-                                    const rawSv = Number(log.sv ?? log.setting ?? 121.0);
-                                    const sv = dp > 0 ? rawSv / Math.pow(10, dp) : rawSv;
-
-                                    const rawMv = Number(log.heating_mv ?? log.mv ?? 0);
-                                    const mv = dp > 0 && rawMv > 100 ? rawMv / 10 : rawMv;
+                                    const pv = normalizeTemp(log.pv ?? log.actual ?? 0, log.decimal_point);
+                                    const sv = normalizeTemp(log.sv ?? log.setting ?? 121.0, log.decimal_point);
+                                    const mv = normalizeMvPercent(log);
 
                                     return (
                                         <tr key={`${log.created_at ?? index}-${index}`} className="hover:bg-blue-50/70 transition-colors">
@@ -1254,13 +1250,13 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
                                                 {log.created_at ? new Date(log.created_at).toLocaleTimeString('id-ID') : '--'}
                                             </td>
                                             <td className="px-5 py-3 font-extrabold text-blue-700">
-                                                {pv.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                                                {pv !== null ? pv.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : 'ERR'}
                                             </td>
                                             <td className="px-5 py-3 font-extrabold text-amber-700">
-                                                {sv.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}
+                                                {sv !== null ? sv.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) : '-'}
                                             </td>
                                             <td className="px-5 py-3 font-extrabold text-amber-600">
-                                                {mv.toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}%
+                                                {mv.toLocaleString('id-ID', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%
                                             </td>
                                         </tr>
                                     );

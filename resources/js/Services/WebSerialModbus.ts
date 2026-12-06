@@ -192,9 +192,10 @@ export function decodeAutonicsTnReadings(reg: number[]): TnDecodedReading {
     const processTime = reg[21] ?? 0;
     const restTime = reg[23] ?? 0;
 
-    // Decode status flags bitwise
-    const isRun = (statusFlag & 0x01) !== 0;
-    const isManual = (statusFlag & 0x04) !== 0;
+    // Decode status flags bitwise (03_Discrete_Input.md / 04_Input_Register.md 301008):
+    // Bit 8 (0x0100) = STOP (0: RUN, 1: STOP); Bit 7 (0x0080) = MAN (0: AUTO, 1: MANUAL)
+    const isRun = (statusFlag & 0x0100) === 0;
+    const isManual = (statusFlag & 0x0080) !== 0;
 
     return {
         pv,
@@ -263,11 +264,11 @@ export class WebSerialModbusDriver {
                 throw new Error('Tidak ada port serial yang dipilih.');
             }
 
-            // Open port with 9600 baud, 8 data bits, 1 stop bit, no parity (Autonics default)
+            // Open port with 9600 baud, 8 data bits, 2 stop bits, no parity (Autonics TN default: 14_Communication.md)
             await this.port.open({
                 baudRate: config.baudRate || 9600,
                 dataBits: config.dataBits || 8,
-                stopBits: config.stopBits || 1,
+                stopBits: config.stopBits || 2,
                 parity: config.parity || 'none',
                 bufferSize: 1024,
             });

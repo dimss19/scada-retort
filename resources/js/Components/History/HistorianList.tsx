@@ -16,7 +16,7 @@ import {
 import ProcessDetailView from './ProcessDetailView';
 import BatchVerificationPanel from './BatchVerificationPanel';
 import { compareF0, getHistoryStatus } from './historyHelpers';
-import { calculateF0 } from '@/Pages/Tn/retortTelemetry';
+import { calculateF0FromLogs } from '@/Pages/Tn/retortTelemetry';
 
 const Panel = ({ title, children, className = '' }: { title?: string; children: ReactNode; className?: string }) => (
     <section className={`rounded-3xl border border-slate-200/90 bg-white/95 p-7 shadow-lg backdrop-blur-xl ${className}`}>
@@ -41,8 +41,7 @@ const normalizePv = (l: any): number => {
 
 const getCardVerification = (batch: any, groups: HistorianListGroup[]) => {
     const isVerified = getHistoryStatus(batch) === 'verified';
-    const temps = (batch.log_data || []).map(normalizePv).filter((pv: number) => pv > 0);
-    const systemF0 = calculateF0(temps, 1);
+    const systemF0 = calculateF0FromLogs(batch.log_data || []);
     const f0Result = compareF0(systemF0, batch.target_f0 ?? null) ?? '-';
     return {
         isVerified,
@@ -213,7 +212,10 @@ export default function HistorianList({
 
     const formatValue = (val: number | undefined, dp: number = 0) => {
         if (val === undefined || val === 31000 || val === 30000 || val === -30000) return '-';
-        return (val / Math.pow(10, dp)).toFixed(dp).replace('.', ',');
+        let num = Number(val);
+        if (dp > 0) num = num / Math.pow(10, dp);
+        else if (num > 300) num = num / 10;
+        return num.toFixed(Math.max(1, dp)).replace('.', ',');
     };
 
     const getChronologicalLogs = (batch: any) => {

@@ -28,8 +28,8 @@ extern RetortState state;
 #define TNL_DI_FC02_ADDR   0x0023
 #define TNL_SLAVE_ID       1
 #define MB_BAUD            9600
-#define MB_FORMAT          SERIAL_8N1
-#define MB_TIMEOUT_MS      200
+#define MB_FORMAT          SERIAL_8N2
+#define MB_TIMEOUT_MS      400
 #define MB_INTERFRAME_MS   5     // ≥3.5 char time @9600
 
 #define USE_AUTO_TRIGGER   true
@@ -179,7 +179,14 @@ static bool mbReadDiscrete(uint16_t addr, uint8_t qty, uint8_t* bitsOut) {
   uint32_t start = millis();
   while (millis() - start < MB_TIMEOUT_MS) {
     while (Serial1.available() && got < sizeof(resp)) resp[got++] = Serial1.read();
-    if (got >= 5) break;
+    if (got >= 3) {
+      if (resp[1] & 0x80) {
+        if (got >= 5) break; // Modbus exception frame = 5 bytes
+      } else {
+        uint8_t expected = (uint8_t)(3 + resp[2] + 2);
+        if (expected <= sizeof(resp) && got >= expected) break;
+      }
+    }
   }
   if (got < 5 || resp[0] != TNL_SLAVE_ID) return false;
   if (resp[1] & 0x80 || resp[1] != 0x02) return false;
@@ -280,9 +287,9 @@ static bool mbWriteMultiple(uint16_t addr, uint8_t count, const uint16_t* values
   return (calc == rxcrc);
 }
 
-bool tnlWritePattern(uint8_t patnNum, const PatternStep* steps, uint8_t stepCount, uint8_t timeUnit, uint8_t endState) {
+bool tnlWritePattern(const PatternConfig& pcfg, const PatternStep* steps, uint8_t stepCount) {
   if (stepCount > 20) stepCount = 20;
-  if (patnNum > 9) patnNum = 0;
+  uint8_t patnNum = (pcfg.patternNumber <= 9) ? pcfg.patternNumber : 0;
 
   Serial.printf("[MODBUS] Writing Pattern %u (%u steps) to TNL Controller...\n", (unsigned)patnNum, (unsigned)stepCount);
 
@@ -291,10 +298,20 @@ bool tnlWritePattern(uint8_t patnNum, const PatternStep* steps, uint8_t stepCoun
     return false;
   }
 
+  // 0. Guard: reject write while controller is RUNNING (400001: 0=RUN, 1=STOP)
+  uint16_t runReg = 1;
+  if (mbRead(0x03, 0x0000, 1, &runReg) && runReg == 0) {
+    Serial.println(F("[MODBUS] ERR: Controller is RUNNING, stop before writing pattern."));
+    if (gMbMutex) xSemaphoreGive(gMbMutex);
+    return false;
+  }
+
   bool ok = true;
 
   // 1. Ensure controller is in PROG mode (Register 400007 / 0x0006 = 1)
-  mbWriteSingle(0x0006, 1);
+  if (!mbWriteSingle(0x0006, 1)) {
+    Serial.println(F("[MODBUS] WARN: failed to set PROG mode (400007)"));
+  }
   delay(20);
 
   // 2. Select Pattern Number in register 400205 (0x00CC / offset 204)
@@ -306,15 +323,15 @@ bool tnlWritePattern(uint8_t patnNum, const PatternStep* steps, uint8_t stepCoun
 
   // 3. Write Pattern Base Configuration (400201..400209 / 0x00C8..0x00D0, 9 registers)
   uint16_t baseCfg[9];
-  baseCfg[0] = (timeUnit & 1); // 400201: 0=MM.SS, 1=HH.MM
-  baseCfg[1] = 0;             // 400202: 0=SSV
-  baseCfg[2] = 20;            // 400203: Wait width 2.0C
-  baseCfg[3] = 0;             // 400204: Wait time
-  baseCfg[4] = patnNum;       // 400205: Pattern number
-  baseCfg[5] = 0;             // 400206: Repetitions
-  baseCfg[6] = (endState <= 3) ? endState : 0; // 400207: End State
-  baseCfg[7] = 0;             // 400208: PID group
-  baseCfg[8] = stepCount;     // 400209: Step count
+  baseCfg[0] = (pcfg.timeUnit & 1);                          // 400201: 0=MM.SS, 1=HH.MM
+  baseCfg[1] = (pcfg.startCondition & 1);                    // 400202: 0=SSV, 1=SPV
+  baseCfg[2] = (pcfg.waitWidth <= 9999) ? pcfg.waitWidth : 20; // 400203: Wait width
+  baseCfg[3] = (pcfg.waitTime <= 9960) ? pcfg.waitTime : 0;  // 400204: Wait time
+  baseCfg[4] = patnNum;                                      // 400205: Pattern number
+  baseCfg[5] = (pcfg.repetitions <= 10000) ? pcfg.repetitions : 0; // 400206: Repetitions
+  baseCfg[6] = (pcfg.endState <= 3) ? pcfg.endState : 0;     // 400207: End State
+  baseCfg[7] = (pcfg.pidGroup <= 7) ? pcfg.pidGroup : 0;     // 400208: PID group
+  baseCfg[8] = stepCount;                                    // 400209: Step count
 
   if (!mbWriteMultiple(0x00C8, 9, baseCfg)) {
     Serial.println(F("[MODBUS] ERR: failed to write pattern base config"));
@@ -329,8 +346,12 @@ bool tnlWritePattern(uint8_t patnNum, const PatternStep* steps, uint8_t stepCoun
   float div = dpDivisor(lastDp);
   for (uint8_t i = 0; i < stepCount; i++) {
     float sv = steps[i].targetSv;
-    uint16_t svRaw = (uint16_t)round(sv * div);
-    uint16_t timRaw = (uint16_t)steps[i].duration;
+    int16_t svSigned = (int16_t)round(sv * div);
+    uint16_t svRaw = (uint16_t)svSigned;
+    uint32_t d = steps[i].duration;
+    if (d > 9959) d = 9959;
+    if ((d % 100) > 59) d = (d / 100) * 100 + 59;
+    uint16_t timRaw = (uint16_t)d;
 
     stepRegs[i * 2]     = svRaw;
     stepRegs[i * 2 + 1] = timRaw;
@@ -509,6 +530,6 @@ void loopModbus() {
 void setupModbus() {}
 void loopModbus() {}
 bool tnlDiIsActive() { return false; }
-bool tnlWritePattern(uint8_t patnNum, const PatternStep* steps, uint8_t stepCount, uint8_t timeUnit, uint8_t endState) { return true; }
+bool tnlWritePattern(const PatternConfig& pcfg, const PatternStep* steps, uint8_t stepCount) { return true; }
 
 #endif

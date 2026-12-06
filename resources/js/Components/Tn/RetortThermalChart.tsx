@@ -1,28 +1,30 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
-import { toEngineeringValue, segmentThermalSteps, calculateF0, RetortStepSegment } from '@/Pages/Tn/retortTelemetry';
+import { toEngineeringValue, segmentThermalSteps, calculateF0FromLogs, RetortStepSegment } from '@/Pages/Tn/retortTelemetry';
 
 interface Props {
     data: any[];
     targetSv?: number;
     height?: number;
     isRunning?: boolean;
+    showZones?: boolean;
 }
 
-export default function RetortThermalChart({ data = [], targetSv = 121.0, height = 360, isRunning = false }: Props) {
+export default function RetortThermalChart({ data = [], targetSv = 121.0, height = 360, isRunning = false, showZones = false }: Props) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const [hoverIndex, setHoverIndex] = useState<number | null>(null);
     const [containerWidth, setContainerWidth] = useState<number>(800);
 
-    // Compute step segments ONLY when process is running (START / RUN)
+    const displayZones = isRunning || showZones;
+
+    // Compute step segments when running OR viewing completed historical profile
     const segments: RetortStepSegment[] = useMemo(() => {
-        if (!isRunning || !data || data.length === 0) {
+        if (!displayZones || !data || data.length === 0) {
             return [];
         }
 
-        // Only segment during active process run
         return segmentThermalSteps(data);
-    }, [data, isRunning]);
+    }, [data, displayZones]);
 
     // Compute total accumulated F0 and overall stats
     const stats = useMemo(() => {
@@ -33,7 +35,7 @@ export default function RetortThermalChart({ data = [], targetSv = 121.0, height
         const currentTemp = temps.length > 0 ? temps[temps.length - 1] : 0;
         const maxTemp = temps.length > 0 ? Math.max(...temps) : 0;
         const totalMinutes = Math.max(1, Math.round((data.length / 60) * 10) / 10);
-        const totalF0 = calculateF0(temps, 1);
+        const totalF0 = calculateF0FromLogs(data);
 
         return {
             currentTemp,
@@ -150,8 +152,8 @@ export default function RetortThermalChart({ data = [], targetSv = 121.0, height
             }
         }
 
-        // 2. Draw Target Line ONLY when process is running (START / RUN)
-        if (isRunning && targetSv && targetSv > 0) {
+        // 2. Draw Target Line when running OR viewing completed historical batch
+        if (displayZones && targetSv && targetSv > 0) {
             const targetY = getY(targetSv);
             ctx.save();
             ctx.strokeStyle = '#ef4444';

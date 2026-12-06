@@ -72,9 +72,11 @@ static void mqttHandlePattern(const char* json) {
       snprintf(gPatternSteps[count].name, sizeof(gPatternSteps[count].name), "Step %u", (unsigned)(count + 1));
     }
     float sv = s["target_sv"] | 121.0f;
-    if (sv > 300.0f) sv = sv / 10.0f;
     gPatternSteps[count].targetSv = sv;
-    gPatternSteps[count].duration = s["duration"] | 60;
+    uint32_t dur = s["duration"] | 100; // 01.00 = 1 menit dalam format MM.SS (09_Pattern_Parameter.md)
+    if (dur > 9959) dur = 9959;
+    if ((dur % 100) > 59) dur = (dur / 100) * 100 + 59;
+    gPatternSteps[count].duration = dur;
 
     const char* endAct = s["end_action"] | "CONT";
     if (strcasecmp(endAct, "HOLD") == 0) gPatternSteps[count].endAction = 1;
@@ -88,11 +90,18 @@ static void mqttHandlePattern(const char* json) {
   gPatternStepCount = count;
   Serial.printf("[MQTT] Pattern steps saved to NVS (%u steps) for machine %s\n", (unsigned)count, cfg.machineId);
 
-  uint8_t patnNum = doc["pattern_number"] | 0;
+  PatternConfig pcfg;
+  pcfg.patternNumber = doc["pattern_number"] | 0;
   const char* tuStr = doc["time_unit"] | "MM.SS";
-  uint8_t tuVal = (strcasecmp(tuStr, "HH.MM") == 0) ? 1 : 0;
+  pcfg.timeUnit = (strcasecmp(tuStr, "HH.MM") == 0) ? 1 : 0;
+  const char* scStr = doc["start_condition"] | "SSV";
+  pcfg.startCondition = (strcasecmp(scStr, "SPV") == 0) ? 1 : 0;
+  pcfg.waitWidth = doc["wait_width"] | 20;
+  pcfg.waitTime = doc["wait_time"] | 0;
+  pcfg.repetitions = doc["repetitions"] | 0;
+  pcfg.pidGroup = doc["pid_group"] | 0;
 
-  // Parse pattern_end_state from payload, fallback to last step's endAction
+  // Parse pattern_end_state (400207: 0=STOP, 1=HOLD, 2=NEXT, 3=PRE)
   uint8_t endState = 0;
   const char* endStr = doc["pattern_end_state"] | "";
   if (endStr[0] != '\0') {
@@ -101,11 +110,13 @@ static void mqttHandlePattern(const char* json) {
     else if (strcasecmp(endStr, "PRE") == 0)  endState = 3;
     else endState = 0; // STOP
   } else if (count > 0) {
-    endState = gPatternSteps[count - 1].endAction;
+    // Map step endAction (0=CONT, 1=HOLD, 2=STOP) -> 400207 (0=STOP, 1=HOLD)
+    endState = (gPatternSteps[count - 1].endAction == 1) ? 1 : 0;
   }
+  pcfg.endState = endState;
 
 #if USE_MODBUS
-  bool mbOk = tnlWritePattern(patnNum, gPatternSteps, count, tuVal, endState);
+  bool mbOk = tnlWritePattern(pcfg, gPatternSteps, count);
 #else
   bool mbOk = true;
 #endif
@@ -115,7 +126,7 @@ static void mqttHandlePattern(const char* json) {
   snprintf(ackBuf, sizeof(ackBuf),
            "{\"id\":\"%s\",\"event\":\"%s\",\"count\":%u,\"pattern\":%u,\"end_state\":%u}",
            cfg.machineId, mbOk ? "pattern_sync_ok" : "pattern_sync_err",
-           (unsigned)count, (unsigned)patnNum, (unsigned)endState);
+           (unsigned)count, (unsigned)pcfg.patternNumber, (unsigned)endState);
   mqtt.publish("retort/system", ackBuf, false);
 }
 

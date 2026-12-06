@@ -12,7 +12,7 @@ import {
     Search,
     X,
 } from 'lucide-react';
-import { calculateF0 } from '@/Pages/Tn/retortTelemetry';
+import { calculateF0FromLogs } from '@/Pages/Tn/retortTelemetry';
 import { compareF0, getHistoryStatus } from './historyHelpers';
 
 export interface VerificationGroup {
@@ -57,9 +57,15 @@ const getMachineLabel = (batch: any): string => {
 
 const computeBatchMetrics = (batch: any) => {
     const logs = batch?.log_data || [];
-    const temps = logs.map(normalizePv).filter((pv: number) => pv > 0);
+    const temps = logs
+        .filter((l: any) => {
+            const raw = Math.round(Number(l?.pv ?? l?.actual ?? 0));
+            return raw !== 31000 && raw !== 30000 && raw !== -30000;
+        })
+        .map(normalizePv)
+        .filter((pv: number) => pv > 0 && pv < 500);
     const maxPv = temps.length > 0 ? Math.max(...temps) : 0;
-    const systemF0 = calculateF0(temps, 1);
+    const systemF0 = calculateF0FromLogs(logs);
     const startTime = batch?.start_time ? new Date(batch.start_time) : null;
     const endTime = batch?.end_time ? new Date(batch.end_time) : null;
     const durationMinutes = startTime && endTime

@@ -3,6 +3,13 @@ import { Head, useForm, Link, usePage, router } from '@inertiajs/react';
 import { FormEventHandler, useState } from 'react';
 import axios from 'axios';
 import { durationToMmSs, mmSsToDuration } from '@/Components/Esp/EspPatternEditor';
+import {
+    getSharedBrowserConnection,
+    modbusReadHoldingRegisters,
+    modbusWriteSingleRegister,
+    modbusWriteMultipleRegisters,
+    verifyPatternWrite,
+} from '@/Components/Tn/webSerialModbus';
 
 export default function Form({ recipe, users = [], controllers = [] }: { recipe?: any; users?: any[]; controllers?: any[] }) {
     const isEditing = !!recipe;
@@ -133,9 +140,11 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
         });
 
         try {
+            const shared = getSharedBrowserConnection();
+            // Simpan ke DB dulu (sync_to_tn: false agar tidak double-write!)
             const payload = {
                 ...data,
-                sync_to_tn: true,
+                sync_to_tn: false,
                 tn_controller_id: targetController || undefined,
                 tn_id: targetController || undefined,
             };
@@ -151,17 +160,48 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                 savedRecipeId = saveResponse.data?.recipe?.id;
             }
 
-            // Call direct apply to guarantee it triggers the exact same hardware write as the "Tulis ke TN" button in the previous page
-            const applyResponse = await axios.post(route('tn.recipes.apply', {
-                recipe: savedRecipeId,
-                tn: targetController || undefined
-            }));
+            // Jika browser terhubung USB RS-485 langsung, tulis via Web Serial + verifikasi baca-balik
+            if (shared && savedRecipeId) {
+                const ctrl = controllers.find((c: any) => String(c.id) === String(targetController));
+                const slave = (shared.slave ?? (ctrl as any)?.slave_id ?? 2) as number;
+                const pay = (await axios.get(route('tn.recipes.device-payload', savedRecipeId), {
+                    params: targetController ? { tn_id: targetController } : {},
+                })).data;
+                const runState = await modbusReadHoldingRegisters(shared.port, slave, 0, 1);
+                if (runState[0] === 0) {
+                    setScanMessage({ text: 'Pattern tersimpan di DB, tetapi controller sedang RUNNING. Hentikan (STOP) dulu sebelum menulis via USB.', type: 'error' });
+                    return;
+                }
+                const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+                await modbusWriteSingleRegister(shared.port, slave, 204, pay.pattern_number);
+                await wait(400);
+                await modbusWriteMultipleRegisters(shared.port, slave, 200, pay.config);
+                await wait(400);
+                await modbusWriteMultipleRegisters(shared.port, slave, 209, pay.steps);
+                await wait(400);
+                const check = await verifyPatternWrite(shared.port, slave, pay);
+                if (!check.ok) {
+                    setScanMessage({ text: `Pattern tersimpan di DB, tapi ${check.mismatches.length} register tidak cocok saat baca-balik USB.`, type: 'error' });
+                    return;
+                }
+                const done = await axios.post(
+                    route('tn.recipes.apply', { recipe: savedRecipeId, tn: targetController || undefined }),
+                    {},
+                    { params: { browser_written: 1 } },
+                );
+                setScanMessage({ text: done.data?.message || `Pattern '${data.name}' berhasil disimpan dan ditulis via USB!`, type: 'success' });
+            } else {
+                const applyResponse = await axios.post(route('tn.recipes.apply', {
+                    recipe: savedRecipeId,
+                    tn: targetController || undefined
+                }));
 
-            const successMsg = applyResponse.data?.message || saveResponse.data?.message || `Pattern '${data.name}' berhasil disimpan dan ditulis ke Controller TN!`;
-            setScanMessage({
-                text: successMsg,
-                type: 'success'
-            });
+                const successMsg = applyResponse.data?.message || saveResponse.data?.message || `Pattern '${data.name}' berhasil disimpan dan ditulis ke Controller TN!`;
+                setScanMessage({
+                    text: successMsg,
+                    type: 'success'
+                });
+            }
 
             setTimeout(() => {
                 router.visit(route('tn.recipes.index'));
@@ -655,7 +695,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                                             <input
                                                                 type="number"
                                                                 step="0.1"
-                                                                value={step.target_sv !== undefined && step.target_sv !== null ? (step.target_sv > 300 ? (step.target_sv / 10).toFixed(1) : step.target_sv) : ''}
+                                                                value={step.target_sv !== undefined && step.target_sv !== null ? step.target_sv : ''}
                                                                 onChange={e => updateStep(index, 'target_sv', e.target.value === '' ? '' : parseFloat(e.target.value))}
                                                                 className="block w-full rounded-xl border-amber-300 bg-amber-50/50 pl-14 pr-7 font-mono font-bold text-slate-900 text-xs py-2 shadow-sm focus:border-amber-500 focus:ring-amber-500 text-right"
                                                                 placeholder="121.0"
@@ -664,34 +704,34 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                                         </div>
                                                     </td>
 
-                                                    {/* Tm□ Input (Stopwatch MM:SS) */}
+                                                    {/* Tm□ Input (Stopwatch MM:SS / HH:MM, maks 99:59) */}
                                                     <td className="whitespace-nowrap py-3 px-3">
                                                         <div className="flex items-center gap-1 rounded-xl border border-blue-300 bg-blue-50/50 p-1 shadow-sm focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-400/20">
                                                             <span className="shrink-0 text-[10px] font-mono font-bold text-blue-800 bg-blue-100 px-1.5 py-1 rounded">
                                                                 Tm{index}
                                                             </span>
                                                             <div className="flex items-center flex-1 justify-center gap-1 font-mono">
-                                                                {/* Minutes (MM) */}
+                                                                {/* Minutes / Hours (00-99) */}
                                                                 <div className="relative flex items-center">
                                                                     <input
                                                                         type="number"
                                                                         min="0"
-                                                                        max="999"
+                                                                        max="99"
                                                                         value={durationToMmSs(step.duration).mm}
                                                                         onChange={e => {
-                                                                            const newMm = Math.max(0, parseInt(e.target.value) || 0);
+                                                                            const newMm = Math.max(0, Math.min(99, parseInt(e.target.value) || 0));
                                                                             const currSs = durationToMmSs(step.duration).ss;
                                                                             updateStep(index, 'duration', mmSsToDuration(newMm, currSs));
                                                                         }}
                                                                         className="w-12 text-center py-1 px-0.5 rounded-lg bg-white border border-blue-200 font-mono font-black text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-inner"
                                                                         placeholder="00"
                                                                     />
-                                                                    <span className="text-[9px] font-bold text-slate-400 ml-0.5">m</span>
+                                                                    <span className="text-[9px] font-bold text-slate-400 ml-0.5">{data.time_unit === 'HH.MM' ? 'h' : 'm'}</span>
                                                                 </div>
 
                                                                 <span className="font-mono font-black text-blue-600 text-xs">:</span>
 
-                                                                {/* Seconds (SS, max 59) */}
+                                                                {/* Seconds / Minutes (00-59) */}
                                                                 <div className="relative flex items-center">
                                                                     <input
                                                                         type="number"
@@ -708,7 +748,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                                                         className="w-12 text-center py-1 px-0.5 rounded-lg bg-white border border-blue-200 font-mono font-black text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500 shadow-inner"
                                                                         placeholder="00"
                                                                     />
-                                                                    <span className="text-[9px] font-bold text-slate-400 ml-0.5">s</span>
+                                                                    <span className="text-[9px] font-bold text-slate-400 ml-0.5">{data.time_unit === 'HH.MM' ? 'm' : 's'}</span>
                                                                 </div>
                                                             </div>
                                                         </div>
@@ -805,8 +845,9 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                         <option value="KCaL">Thermocouple K Presisi (KCaL: -199.9 s/d 999.9°C)</option>
                                         <option value="JIcH">Thermocouple J (JIcH: -200 s/d 800°C)</option>
                                         <option value="DPtH">RTD Pt100 (DPtH: -200 s/d 650°C)</option>
-                                        <option value="DPtL">RTD Pt100 Presisi (DPtL: -199.9 s/d 600.0°C)</option>
-                                        <option value="4-20mA">Analog Current 4-20mA (AMA1)</option>
+                                        <option value="DPtL">RTD Pt100 Presisi (dPt.L: -199.9 s/d 650.0°C)</option>
+                                        <option value="0-20mA">Analog Current 0-20mA (AMA1)</option>
+                                        <option value="4-20mA">Analog Current 4-20mA (AMA2)</option>
                                         <option value="0-10V">Analog Voltage 0-10V (AV1)</option>
                                     </select>
                                 </div>
@@ -1015,13 +1056,13 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                     <label className="block text-xs font-mono font-black text-slate-800 uppercase">ARw.b (Anti Reset Windup)</label>
                                     <input
                                         type="number"
-                                        min="50"
+                                        min="0"
                                         max="200"
-                                        value={data.tn_config?.PIdC?.['ARw.b'] ?? 100}
-                                        onChange={e => updateTnConfig('PIdC', 'ARw.b', parseInt(e.target.value) || 100)}
+                                        value={data.tn_config?.PIdC?.['ARw.b'] ?? 0}
+                                        onChange={e => updateTnConfig('PIdC', 'ARw.b', parseInt(e.target.value) || 0)}
                                         className="mt-1.5 block w-full rounded-xl border-slate-300 bg-slate-50 text-slate-900 font-mono font-bold focus:border-blue-600 focus:ring-blue-600 text-xs py-2 px-3"
                                     />
-                                    <span className="text-[10px] font-semibold text-slate-500">Mencegah overshoot start (50 - 200%)</span>
+                                    <span className="text-[10px] font-semibold text-slate-500">0 = OFF (default), atau 50 - 200%</span>
                                 </div>
                                 <div>
                                     <label className="block text-xs font-mono font-black text-slate-800 uppercase">ALFA (Alpha Curve Rate)</label>
@@ -1149,9 +1190,10 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                         onChange={e => updateTnConfig('COMM', 'bPS', parseInt(e.target.value))}
                                         className="mt-1.5 block w-full rounded-xl border-slate-300 bg-slate-50 text-slate-900 font-bold text-xs py-2.5 px-3"
                                     >
-                                        <option value="9600">9600 bps</option>
+                                        <option value="9600">9600 bps (Default)</option>
                                         <option value="19200">19200 bps</option>
                                         <option value="38400">38400 bps</option>
+                                        <option value="57600">57600 bps</option>
                                         <option value="115200">115200 bps</option>
                                     </select>
                                 </div>
@@ -1182,13 +1224,13 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                     <label className="block text-xs font-mono font-black text-slate-800 uppercase">RSw.t (Response Wait Time)</label>
                                     <input
                                         type="number"
-                                        min="0"
-                                        max="500"
+                                        min="5"
+                                        max="99"
                                         value={data.tn_config?.COMM?.['RSw.t'] ?? 20}
-                                        onChange={e => updateTnConfig('COMM', 'RSw.t', parseInt(e.target.value) || 20)}
+                                        onChange={e => updateTnConfig('COMM', 'RSw.t', Math.max(5, Math.min(99, parseInt(e.target.value) || 20)))}
                                         className="mt-1.5 block w-full rounded-xl border-slate-300 bg-slate-50 text-slate-900 font-mono font-bold text-xs py-2 px-3"
                                     />
-                                    <span className="text-[10px] font-semibold text-slate-500">Waktu jeda respon balasan (ms)</span>
+                                    <span className="text-[10px] font-semibold text-slate-500">Waktu jeda respon balasan (5 - 99 ms)</span>
                                 </div>
                             </div>
                         </div>
@@ -1218,31 +1260,30 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                     <input
                                         type="number"
                                         step="0.1"
-                                        min="0"
+                                        min="-100"
                                         max="100"
                                         value={data.tn_config?.ETC?.['ER.MV'] ?? 0.0}
                                         onChange={e => updateTnConfig('ETC', 'ER.MV', parseFloat(e.target.value) || 0.0)}
                                         className="mt-1.5 block w-full rounded-xl border-slate-300 bg-slate-50 text-slate-900 font-mono font-bold text-xs py-2 px-3"
                                     />
-                                    <span className="text-[10px] font-semibold text-slate-500">Output jika sensor putus (0.0 - 100.0%)</span>
+                                    <span className="text-[10px] font-semibold text-slate-500">Output jika sensor putus (-100.0 s/d 100.0%)</span>
                                 </div>
                                 <div>
-                                    <label className="block text-xs font-mono font-black text-slate-800 uppercase">LoCK (Front Key Lock)</label>
+                                    <label className="block text-xs font-mono font-black text-slate-800 uppercase">LoCK (Lock Parameter All)</label>
                                     <select
                                         value={data.tn_config?.ETC?.['LoCK'] || 'OFF'}
                                         onChange={e => updateTnConfig('ETC', 'LoCK', e.target.value)}
                                         className="mt-1.5 block w-full rounded-xl border-slate-300 bg-slate-50 text-slate-900 font-bold text-xs py-2.5 px-3"
                                     >
                                         <option value="OFF">OFF (Tidak Terkunci)</option>
-                                        <option value="LOC1">LOC1 (Lock Menu Parameter)</option>
-                                        <option value="LOC2">LOC2 (Lock Menu + SV Change)</option>
+                                        <option value="ON">ON (Kunci Parameter — 400725)</option>
                                     </select>
                                 </div>
 
                                 <div className="md:col-span-3 pt-3 border-t border-slate-100">
-                                    <h4 className="text-xs font-mono font-black text-slate-800 uppercase mb-3">Digital Input (DI 1 s/d DI 4) Functions</h4>
-                                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                                        {['dI-1', 'dI-2', 'dI-3', 'dI-4'].map((diKey) => (
+                                    <h4 className="text-xs font-mono font-black text-slate-800 uppercase mb-3">Digital Input (DI 1 s/d DI 6) Functions</h4>
+                                    <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+                                        {['dI-1', 'dI-2', 'dI-3', 'dI-4', 'dI-5', 'dI-6'].map((diKey) => (
                                             <div key={diKey}>
                                                 <label className="block text-[10px] font-mono font-black text-slate-600 uppercase">{diKey}</label>
                                                 <select
@@ -1250,12 +1291,13 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                                     onChange={e => updateTnConfig('ETC', diKey, e.target.value)}
                                                     className="mt-1 block w-full rounded-xl border-slate-300 bg-slate-50 text-slate-900 font-bold text-xs py-1.5 px-2"
                                                 >
-                                                    <option value="OFF">OFF</option>
-                                                    <option value="R-S">R-S (RUN/STOP)</option>
-                                                    <option value="AL.RE">AL.RE (Alarm Reset)</option>
-                                                    <option value="A-M">A-M (Auto/Manual)</option>
-                                                    <option value="PTN">PTN (Select Pattern)</option>
-                                                    <option value="STEP">STEP (Advance Step)</option>
+                                                    <option value="OFF">0: OFF</option>
+                                                    <option value="STOP">1: STOP (RUN/STOP)</option>
+                                                    <option value="PAUS">2: PAUS (Timer Pause)</option>
+                                                    <option value="AL.RE">3: AL.RE (Alarm Reset)</option>
+                                                    <option value="A-M">4: A/M (Auto/Manual)</option>
+                                                    <option value="AT">5: AT (Auto-Tuning)</option>
+                                                    <option value="MT.SV">6: MT.SV (Multi-SV)</option>
                                                 </select>
                                             </div>
                                         ))}

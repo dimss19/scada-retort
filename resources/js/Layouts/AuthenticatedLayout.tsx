@@ -169,7 +169,7 @@ export default function Authenticated({
                             href={route('logout')}
                             method="post"
                             as="button"
-                            className="hidden rounded-xl border border-blue-700/60 bg-blue-900/40 px-3.5 py-2 text-xs font-bold text-slate-200 hover:border-amber-400/60 hover:bg-amber-400 hover:text-slate-950 transition-all md:block"
+                            className="rounded-xl border border-blue-700/60 bg-blue-900/40 px-3 py-2 text-xs font-bold text-slate-200 hover:border-amber-400/60 hover:bg-amber-400 hover:text-slate-950 transition-all"
                         >
                             Log Out
                         </Link>
