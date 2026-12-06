@@ -240,11 +240,7 @@ class TnRecipeController extends Controller {
 
     protected function scannedTemplateName(int $p, $tn): string
     {
-        $name = 'Pattern ' . $p;
-        if (!empty($tn->name)) {
-            $name .= ' (' . $tn->name . ')';
-        }
-        return $name;
+        return 'Pattern ' . $p;
     }
 
     protected function findDuplicateTemplate(string $name): ?TnRecipeTemplate

@@ -379,11 +379,11 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                 >
                                     {controllers.map((c: any) => (
                                         <option key={c.id} value={c.id}>
-                                            {c.name || `Controller #${c.id}`} ({c.model_type}) {c.is_online ? '• Online' : '• Offline'}
+                                            TN Autonics (Slave {c.slave_id ?? c.id}) {c.is_online ? '• Online' : '• Offline'}
                                         </option>
                                     ))}
                                     {controllers.length === 0 && (
-                                        <option value="">Controller Utama</option>
+                                        <option value="">TN Autonics</option>
                                     )}
                                 </select>
                             </div>
