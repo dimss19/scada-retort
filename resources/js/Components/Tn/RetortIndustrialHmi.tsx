@@ -12,7 +12,7 @@ interface Props {
 }
 
 export default function RetortIndustrialHmi({
-    controllerName = 'Retort TN',
+    controllerName = 'TN Autonics',
     controllerModel = 'TN',
     sensorData,
     telemetry,
@@ -24,7 +24,7 @@ export default function RetortIndustrialHmi({
     // Determine model capabilities (TNS = 2 Alarms, TNH = 4 Alarms, TNL = 6 Alarms)
     const model = (controllerModel || 'TN').toUpperCase();
     const maxAlarms = model.includes('TNS') ? 2 : (model.includes('TNL') ? 6 : 4);
-    const modelBadge = model.includes('TNS') ? 'TNS' : model.includes('TNL') ? 'TNL' : model.includes('TNH') ? 'TNH' : 'TN';
+    const modelBadge = 'TN Autonics';
 
     // Proper Engineering Value calculations with decimal point & sensor fault guards
     const formatValue = (tempVal: number | null | undefined, rawVal: number | null | undefined, decPoint: number = 0): string => {

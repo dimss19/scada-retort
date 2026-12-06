@@ -32,7 +32,7 @@ interface Props {
 
 export default function RetortMonitorShell(props: Props) {
     const { controller, telemetry, isOnline } = props;
-    const controllerName = controller.name || `Controller #${controller.id}`;
+    const controllerName = 'TN Autonics';
     const controllerModel = (controller.model_type || 'TN').toUpperCase();
 
     return (
@@ -113,7 +113,7 @@ export default function RetortMonitorShell(props: Props) {
                             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#0b1329] px-6 py-4 text-white">
                                 <div>
                                     <h2 className="font-black text-white text-lg tracking-wide">Panel SCADA Mesin Retort & Boiler</h2>
-                                    <p className="text-xs font-semibold text-blue-300 mt-0.5">Monitoring kontroler real-time {controllerName}.</p>
+                                    <p className="text-xs font-semibold text-blue-300 mt-0.5">Monitoring real-time {controllerName}.</p>
                                 </div>
                                 <div className="flex items-center gap-3">
                                     <Link

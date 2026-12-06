@@ -46,6 +46,6 @@ class TnProcessHistory extends Model
 
     public function getSourceNameAttribute(): string
     {
-        return $this->source_type === 'esp' ? 'ESP Logger' : 'Autonics TN';
+        return $this->source_type === 'esp' ? 'ESP Logger' : 'TN Autonics';
     }
 }

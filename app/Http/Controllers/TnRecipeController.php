@@ -26,10 +26,10 @@ class TnRecipeController extends Controller {
             $writeRes = $this->writeRecipeToDevice($recipe, $tnId);
             $writeSuccess = $writeRes['success'];
             if ($writeRes['success']) {
-                $syncMsg = ' dan berhasil ditulis langsung ke TN Controller (' . $writeRes['controller'] . ')';
+                $syncMsg = ' dan berhasil ditulis langsung ke TN Autonics (' . $writeRes['controller'] . ')';
             } else {
                 $writeError = $writeRes['error'] ?? 'Offline';
-                $syncMsg = ' (Peringatan: Gagal menulis ke TN Controller: ' . $writeError . ')';
+                $syncMsg = ' (Peringatan: Gagal menulis ke TN Autonics: ' . $writeError . ')';
             }
         } else {
             $syncMsg = ' ke database saja';
@@ -65,10 +65,10 @@ class TnRecipeController extends Controller {
             $writeRes = $this->writeRecipeToDevice($recipe, $tnId);
             $writeSuccess = $writeRes['success'];
             if ($writeRes['success']) {
-                $syncMsg = ' dan berhasil ditulis langsung ke TN Controller (' . $writeRes['controller'] . ')';
+                $syncMsg = ' dan berhasil ditulis langsung ke TN Autonics (' . $writeRes['controller'] . ')';
             } else {
                 $writeError = $writeRes['error'] ?? 'Offline';
-                $syncMsg = ' (Peringatan: Gagal menulis ke TN Controller: ' . $writeError . ')';
+                $syncMsg = ' (Peringatan: Gagal menulis ke TN Autonics: ' . $writeError . ')';
             }
         } else {
             $syncMsg = ' ke database saja';
@@ -103,7 +103,7 @@ class TnRecipeController extends Controller {
                 $tn = \App\Models\TnController::where('is_online', true)->first() ?? \App\Models\TnController::first();
             }
             if (!$tn) {
-                return response()->json(['success' => false, 'error' => 'Tidak ada TN Controller yang terdaftar.'], 500);
+                return response()->json(['success' => false, 'error' => 'Tidak ada TN Autonics yang terdaftar.'], 500);
             }
             $recipe->load('steps');
             $this->cachePatternData($recipe, $tn);
@@ -120,11 +120,11 @@ class TnRecipeController extends Controller {
             if ($request->wantsJson()) {
                 return response()->json(['success' => false, 'error' => $writeRes['error']], 500);
             }
-            return back()->with('error', 'Gagal menulis pattern ke TN Controller: ' . $writeRes['error']);
+            return back()->with('error', 'Gagal menulis pattern ke TN Autonics: ' . $writeRes['error']);
         }
 
         $pNum = (int)($recipe->pattern_number ?? 0);
-        $msg = "Pattern '{$recipe->name}' (PTN.{$pNum}) berhasil diterapkan dan ditulis langsung ke memori Controller TN ({$writeRes['controller']}).";
+        $msg = "Pattern '{$recipe->name}' (PTN.{$pNum}) berhasil diterapkan dan ditulis langsung ke memori TN Autonics ({$writeRes['controller']}).";
         
         if ($request->wantsJson()) {
             return response()->json(['success' => true, 'message' => $msg]);
@@ -384,7 +384,7 @@ class TnRecipeController extends Controller {
         }
 
         if (!$tn) {
-            return ['success' => false, 'error' => 'Tidak ada TN Controller yang terdaftar.'];
+            return ['success' => false, 'error' => 'Tidak ada TN Autonics yang terdaftar.'];
         }
 
         $recipe->load('steps');
@@ -437,13 +437,13 @@ class TnRecipeController extends Controller {
             return [
                 'success' => true,
                 'controller' => $tn->name,
-                'message' => "Pattern berhasil ditulis langsung ke Controller TN ({$tn->name}) via {$method}.",
+                'message' => "Pattern berhasil ditulis langsung ke TN Autonics ({$tn->name}) via {$method}.",
             ];
         }
 
         return [
             'success' => false,
-            'error' => $serialError ?: 'Gagal mengirim konfigurasi pattern ke ESP32 / TN Controller (periksa koneksi broker MQTT atau port serial).',
+            'error' => $serialError ?: 'Gagal mengirim konfigurasi pattern ke ESP32 / TN Autonics (periksa koneksi broker MQTT atau port serial).',
         ];
     }
 

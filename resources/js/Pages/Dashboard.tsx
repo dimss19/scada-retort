@@ -94,7 +94,7 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
                                 </div>
 
                                 <h3 className="mt-4 text-2xl sm:text-3xl font-black tracking-tight text-slate-900 group-hover:text-blue-700 transition-colors">
-                                    USB RS-485{rs485Controller ? ` (${rs485Controller.name})` : ''}
+                                    USB RS-485 (TN Autonics)
                                 </h3>
                                 <p className="mt-2 text-sm leading-relaxed text-slate-600">
                                     Komunikasi serial kabel langsung via Modbus RTU ke digital temperature controller untuk monitoring dan kontrol sterilisasi retort presisi tinggi.
@@ -112,7 +112,7 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
                                     </div>
                                     <div className="flex items-center justify-between">
                                         <span className="text-xs font-semibold text-slate-500">Tipe Hardware</span>
-                                        <span className="text-xs font-bold text-emerald-700">Autonics TN Industrial</span>
+                                        <span className="text-xs font-bold text-emerald-700">TN Autonics</span>
                                     </div>
                                 </div>
                             </div>
@@ -127,7 +127,7 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
                                         }}
                                         className="w-full flex items-center justify-between rounded-2xl bg-gradient-to-r from-amber-400 to-yellow-500 px-5 py-3.5 text-sm font-extrabold text-slate-950 shadow-md hover:from-yellow-300 hover:to-amber-400 transition-all cursor-pointer"
                                     >
-                                        <span>Buka Monitoring {rs485Controller.name}</span>
+                                        <span>Buka Monitoring TN Autonics</span>
                                         <ArrowRight size={18} className="transition-transform group-hover:translate-x-1" />
                                     </Link>
                                 ) : (

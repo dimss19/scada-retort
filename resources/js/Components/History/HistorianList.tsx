@@ -239,12 +239,9 @@ export default function HistorianList({
 
         const v = getCardVerification(batch, groups);
         const isEsp = batch.source_type === 'esp';
-        const rawReportMachine = isEsp
-            ? `ESP32 RetortLogger (${batch.device_code || 'RT-001'})`
-            : (batch.controller?.machine?.machine_name || (batch.controller as any)?.name || batch.controller?.model_type || 'Retort TN');
         const reportMachine = isEsp
-            ? rawReportMachine
-            : rawReportMachine.replace(/Retort TNS/gi, 'Retort TN').replace(/TNS Controller/gi, 'Retort TN').replace(/^TNS$/i, 'Retort TN');
+            ? `ESP32 RetortLogger (${batch.device_code || 'RT-001'})`
+            : 'TN Autonics';
         const title = `Batch Log Report: ${reportMachine}`;
 
         if (format === 'excel') {
@@ -457,7 +454,7 @@ export default function HistorianList({
                             </span>
                         </div>
                         <p className="text-xs font-semibold text-slate-500 mt-1">
-                            Pilih sumber riwayat: Autonics TN (RS-485 Modbus) atau ESP32 RetortLogger (WiFi/MQTT).
+                            Pilih sumber riwayat: TN Autonics (RS-485 Modbus) atau ESP32 RetortLogger (WiFi/MQTT).
                         </p>
                     </div>
 
@@ -485,7 +482,7 @@ export default function HistorianList({
                                     : 'text-slate-600 hover:text-blue-900 hover:bg-blue-50'
                             }`}
                         >
-                            <span>Autonics TN (RS-485)</span>
+                            <span>TN Autonics (RS-485)</span>
                             <span className={`px-2 py-0.5 text-[10px] rounded-md font-bold ${sourceFilter === 'tn' ? 'bg-blue-700 text-white' : 'bg-blue-100 text-blue-800'}`}>
                                 {calculatedTnCount}
                             </span>
@@ -602,12 +599,9 @@ export default function HistorianList({
                                 const logs = h.log_data || [];
                                 const maxPv = logs.length > 0 ? Math.max(...logs.map(normalizePv)) : 0;
                                 const isEsp = h.source_type === 'esp';
-                                const rawMachineName = isEsp
-                                    ? `ESP32 RetortLogger (${h.device_code || 'RT-001'})`
-                                    : (h.controller?.machine?.machine_name || (h.controller as any)?.name || h.controller?.model_type || `Controller #${h.tn_controller_id}`);
                                 const machineName = isEsp
-                                    ? rawMachineName
-                                    : rawMachineName.replace(/Retort TNS/gi, 'Retort TN').replace(/TNS Controller/gi, 'Retort TN').replace(/^TNS$/i, 'Retort TN');
+                                    ? `ESP32 RetortLogger (${h.device_code || 'RT-001'})`
+                                    : 'TN Autonics';
                                 const isVerified = getHistoryStatus(h) === 'verified';
 
                                 return (
@@ -627,7 +621,7 @@ export default function HistorianList({
                                                         </span>
                                                     ) : (
                                                         <span className="flex items-center gap-1 text-[10px] font-black text-blue-800 bg-blue-50 border border-blue-300 px-2 py-0.5 rounded-md">
-                                                            Autonics TN
+                                                            TN Autonics
                                                         </span>
                                                     )}
                                                     {isVerified && (

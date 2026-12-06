@@ -23,7 +23,7 @@ export default function Index({ controllers = [] }: { controllers?: ControllerIt
                 {controllers.length === 0 ? (
                     <div className="rounded-3xl border border-dashed border-slate-300 bg-white/95 p-12 text-center shadow-lg">
                         <p className="text-xl font-black text-slate-900">Belum ada controller terdaftar.</p>
-                        <p className="mt-2 text-sm text-slate-600">Daftarkan controller TN terlebih dahulu.</p>
+                        <p className="mt-2 text-sm text-slate-600">Daftarkan TN Autonics terlebih dahulu.</p>
                     </div>
                 ) : (
                     <div className="grid gap-6 md:grid-cols-3">

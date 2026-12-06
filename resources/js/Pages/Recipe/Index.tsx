@@ -115,18 +115,18 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
             return;
         }
 
-        setScanMessage({ text: `Menulis parameter '${recipeName}' ke TN Controller via Modbus...`, type: 'info' });
+        setScanMessage({ text: `Menulis parameter '${recipeName}' ke TN Autonics via Modbus...`, type: 'info' });
 
-        if (!confirm(`Kirim dan terapkan '${recipeName}' langsung ke memori TN Controller?`)) {
+        if (!confirm(`Kirim dan terapkan '${recipeName}' langsung ke memori TN Autonics?`)) {
             return;
         }
         setApplyingId(recipeId);
 
         try {
             const response = await axios.post(route('tn.recipes.apply', { recipe: recipeId, tn: targetController || undefined }));
-            setScanMessage({ text: response.data.message || 'Pattern berhasil ditulis ke Controller TN!', type: 'success' });
+            setScanMessage({ text: response.data.message || 'Pattern berhasil ditulis ke TN Autonics!', type: 'success' });
         } catch (error: any) {
-            const msg = error.response?.data?.error || 'Gagal menulis pattern ke TN Controller.';
+            const msg = error.response?.data?.error || 'Gagal menulis pattern ke TN Autonics.';
             setScanMessage({ text: msg, type: 'error' });
         } finally {
             setApplyingId(null);
@@ -363,9 +363,9 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
                                             onClick={() => handleApplyPattern(recipe.id, recipe.name)}
                                             disabled={applyingId === recipe.id}
                                             className="text-xs font-black text-amber-950 bg-gradient-to-r from-amber-400 to-yellow-400 hover:from-yellow-300 hover:to-amber-400 shadow-sm px-3.5 py-2 rounded-xl transition-all disabled:opacity-50"
-                                            title="Tulis parameter pattern ini ke memori hardware Controller TN"
+                                            title="Tulis parameter pattern ini ke memori hardware TN Autonics"
                                         >
-                                            {applyingId === recipe.id ? 'Menulis...' : 'Tulis ke TN'}
+                                            {applyingId === recipe.id ? 'Menulis...' : 'Tulis ke TN Autonics'}
                                         </button>
                                         <Link href={route('tn.recipes.edit', recipe.id)} className="text-xs font-extrabold text-blue-700 hover:text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-3.5 py-2 rounded-xl transition-colors">
                                             Edit

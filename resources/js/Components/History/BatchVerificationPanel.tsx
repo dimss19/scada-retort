@@ -44,15 +44,9 @@ const normalizePv = (l: any): number => {
 
 const getMachineLabel = (batch: any): string => {
     const isEsp = batch.source_type === 'esp';
-    const raw = isEsp
-        ? `ESP32 RetortLogger (${batch.device_code || 'RT-001'})`
-        : (batch.controller?.machine?.machine_name ||
-           (batch.controller as any)?.name ||
-           batch.controller?.model_type ||
-           `Controller #${batch.tn_controller_id || batch.id}`);
     return isEsp
-        ? raw
-        : raw.replace(/Retort TNS/gi, 'Retort TN').replace(/TNS Controller/gi, 'Retort TN').replace(/^TNS$/i, 'Retort TN');
+        ? `ESP32 RetortLogger (${batch.device_code || 'RT-001'})`
+        : 'TN Autonics';
 };
 
 const computeBatchMetrics = (batch: any) => {
@@ -391,7 +385,7 @@ export default function BatchVerificationPanel({ histories = [], groups = [], on
                                     <option value="">— Pilih batch yang akan diverifikasi ({filteredAvailableBatches.length} tersedia) —</option>
                                     {filteredAvailableBatches.map((h) => {
                                         const m = computeBatchMetrics(h);
-                                        const sourceTag = h.source_type === 'esp' ? 'ESP Logger' : 'Autonics TN';
+                                        const sourceTag = h.source_type === 'esp' ? 'ESP Logger' : 'TN Autonics';
                                         const dateText = m.startTime ? m.startTime.toLocaleString('id-ID') : '-';
                                         return (
                                             <option key={h.id} value={String(h.id)}>
@@ -422,7 +416,7 @@ export default function BatchVerificationPanel({ histories = [], groups = [], on
                                                         ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                                                         : 'bg-blue-50 text-blue-800 border-blue-300'
                                                 }`}>
-                                                    {selectedBatch.source_type === 'esp' ? 'ESP Logger' : 'Autonics TN'}
+                                                    {selectedBatch.source_type === 'esp' ? 'ESP Logger' : 'TN Autonics'}
                                                 </span>
                                             </div>
                                             <Link
@@ -855,7 +849,7 @@ export default function BatchVerificationPanel({ histories = [], groups = [], on
                                                     ? 'text-emerald-800 bg-emerald-50 border-emerald-300'
                                                     : 'text-blue-800 bg-blue-50 border-blue-300'
                                             }`}>
-                                                {isEsp ? 'ESP Logger' : 'Autonics TN'}
+                                                {isEsp ? 'ESP Logger' : 'TN Autonics'}
                                             </span>
                                             <span className="flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-md">
                                                 <CheckCircle2 size={11} /> VERIFIED

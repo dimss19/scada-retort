@@ -129,13 +129,13 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
 
     const handleSaveAndWriteToTn = async () => {
         const targetController = selectedController || activeTnId || (controllers.length > 0 ? controllers[0].id : '');
-        if (!confirm(`Kirim dan terapkan '${data.name}' langsung ke memori TN Controller?`)) {
+        if (!confirm(`Kirim dan terapkan '${data.name}' langsung ke memori TN Autonics?`)) {
             return;
         }
 
         setIsWritingToTn(true);
         setScanMessage({
-            text: `Menyimpan dan menulis parameter '${data.name}' ke TN Controller via Modbus...`,
+            text: `Menyimpan dan menulis parameter '${data.name}' ke TN Autonics via Modbus...`,
             type: 'info'
         });
 
@@ -196,7 +196,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                     tn: targetController || undefined
                 }));
 
-                const successMsg = applyResponse.data?.message || saveResponse.data?.message || `Pattern '${data.name}' berhasil disimpan dan ditulis ke Controller TN!`;
+                const successMsg = applyResponse.data?.message || saveResponse.data?.message || `Pattern '${data.name}' berhasil disimpan dan ditulis ke TN Autonics!`;
                 setScanMessage({
                     text: successMsg,
                     type: 'success'
@@ -211,7 +211,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
             const msg = error.response?.data?.error 
                 || error.response?.data?.message 
                 || (typeof error.response?.data === 'string' ? error.response?.data : null)
-                || 'Gagal menyimpan dan menulis pattern ke TN Controller.';
+                || 'Gagal menyimpan dan menulis pattern ke TN Autonics.';
             setScanMessage({ text: msg, type: 'error' });
         } finally {
             setIsWritingToTn(false);
@@ -252,7 +252,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
 
     const addStep = () => {
         if (data.steps.length >= 20) {
-            alert('Maksimal 20 langkah (step 0 s/d 19) diperbolehkan per pattern pada Autonics TN Series.');
+            alert('Maksimal 20 langkah (step 0 s/d 19) diperbolehkan per pattern pada TN Autonics.');
             return;
         }
         const nextIdx = data.steps.length;
@@ -322,7 +322,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                 onClick={handleSaveAndWriteToTn}
                                 disabled={isWritingToTn || processing}
                                 className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-400 hover:from-yellow-300 hover:to-amber-400 text-slate-950 text-xs font-black px-4 py-2 shadow-sm transition-all disabled:opacity-50"
-                                title="Tulis parameter pattern ini ke memori hardware Controller TN"
+                                title="Tulis parameter pattern ini ke memori hardware TN Autonics"
                             >
                                 {isWritingToTn ? 'Menulis...' : 'Tulis ke TN'}
                             </button>
@@ -366,7 +366,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                         <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
                             <div>
                                 <div className="flex items-center justify-between">
-                                    <label className="block text-xs font-extrabold text-slate-700 uppercase">Target Controller TN</label>
+                                    <label className="block text-xs font-extrabold text-slate-700 uppercase">Target TN Autonics</label>
                                     <span className="text-[10px] font-mono font-bold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded">DEVICE</span>
                                 </div>
                                 <select
@@ -1328,7 +1328,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                             onClick={handleSaveAndWriteToTn}
                             disabled={processing || isWritingToTn}
                             className="inline-flex items-center gap-2 px-7 py-3 bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-yellow-300 hover:to-amber-400 text-slate-950 font-black text-xs rounded-xl shadow-lg transition-all border-none disabled:opacity-50"
-                            title="Simpan perubahan dan langsung tulis parameter pattern ke memori controller TN"
+                            title="Simpan perubahan dan langsung tulis parameter pattern ke memori TN Autonics"
                         >
                             {isWritingToTn ? (
                                 <>
@@ -1339,7 +1339,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                     <span>Menulis ke TN...</span>
                                 </>
                             ) : (
-                                <span>Simpan & Tulis ke TN Controller</span>
+                                <span>Simpan & Tulis ke TN Autonics</span>
                             )}
                         </button>
                     </div>

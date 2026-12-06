@@ -666,14 +666,14 @@ export default function EspMonitor({
                                         </span>
                                     </div>
                                     <p className="text-xs font-semibold text-slate-500 mt-1">
-                                        Data log proses sterilisasi khusus perangkat ESP32 ({device.machine_code}). Riwayat Autonics TN (RS-485) dikelola terpisah di menu Historian SCADA.
+                                        Data log proses sterilisasi khusus perangkat ESP32 ({device.machine_code}). Riwayat TN Autonics (RS-485) dikelola terpisah di menu Historian SCADA.
                                     </p>
                                 </div>
                                 <Link
                                     href={route('historian.index', { source: 'tn' })}
                                     className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-black text-blue-700 hover:bg-blue-100 transition-colors shadow-sm"
                                 >
-                                    <span>Lihat Riwayat Autonics TN</span>
+                                    <span>Lihat Riwayat TN Autonics</span>
                                 </Link>
                             </div>
 

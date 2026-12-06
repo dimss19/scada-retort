@@ -155,7 +155,7 @@ export default function Authenticated({
                             ) : (
                                 <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-950/80 border border-blue-500/50 px-3 py-1 text-xs font-black text-blue-300 shadow-sm">
                                     <span className="h-2 w-2 rounded-full bg-blue-400 animate-pulse"></span>
-                                    Autonics TN (USB RS-485)
+                                    TN Autonics (USB RS-485)
                                 </span>
                             )}
                         </div>

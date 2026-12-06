@@ -304,7 +304,7 @@ export default function Monitor({ controller, latestReading: initialReading }: P
     };
 
     const handleAutoTune = () => {
-        if (!confirm('Jalankan Auto-Tuning (AT) pada controller TN?')) return;
+        if (!confirm('Jalankan Auto-Tuning (AT) pada TN Autonics?')) return;
         const shared = getSharedBrowserConnection();
         if (shared) {
             (async () => {

@@ -91,10 +91,10 @@ export default function TnFaceplateDisplay({ telemetry, modelType = 'TN', isOnli
                 </div>
                 <div className="flex items-center justify-between font-mono">
                     <span className="text-xl font-black tracking-wider text-white">
-                        {modelType.includes('-P') ? modelType : `${modelType}-P`}
+                        TN AUTONICS
                     </span>
-                    <span className="text-xl font-black tracking-[0.2em] text-white">
-                        AUTONICS
+                    <span className="text-xs font-black tracking-[0.2em] text-slate-400 uppercase">
+                        TEMPERATURE CONTROLLER
                     </span>
                 </div>
             </div>

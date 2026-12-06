@@ -25,7 +25,7 @@ class TnControllerController extends Controller
     public function destroy(TnController $tn)
     {
         $tn->delete();
-        return redirect()->route('tn.index')->with('success', 'TN Controller deleted successfully.');
+        return redirect()->route('tn.index')->with('success', 'TN Autonics deleted successfully.');
     }
 
     private function detectSerialPort(): string

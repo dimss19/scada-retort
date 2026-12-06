@@ -79,15 +79,9 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
     }`;
 
     const isEsp = batch.source_type === 'esp';
-    const rawMachineTitle = isEsp
-        ? `ESP32 RetortLogger (${batch.device_code || 'RT-001'})`
-        : (batch.controller?.machine?.machine_name ||
-           (batch.controller as any)?.name ||
-           batch.controller?.model_type ||
-           `Controller #${batch.tn_controller_id || batch.id}`);
     const machineTitle = isEsp
-        ? rawMachineTitle
-        : rawMachineTitle.replace(/Retort TNS/gi, 'TN').replace(/TNS Controller/gi, 'TN').replace(/^TNS$/i, 'TN');
+        ? `ESP32 RetortLogger (${batch.device_code || 'RT-001'})`
+        : 'TN Autonics';
 
     // Normalisasi PV/SV/MV konsisten (tolak sensor error 31000/30000/-30000, TN MV 0..1000 -> 0..100%)
     const normalizeTemp = (raw: any, dpRaw: any): number | null => {
@@ -1079,7 +1073,7 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
                                 </span>
                             ) : (
                                 <span className="inline-flex items-center gap-1 rounded-lg bg-blue-100 text-blue-900 border border-blue-300 px-2.5 py-1 text-xs font-black shadow-sm">
-                                    Autonics TN (RS-485)
+                                    TN Autonics (RS-485)
                                 </span>
                             )}
                             <h2 className="text-2xl font-black tracking-tight text-slate-900">
