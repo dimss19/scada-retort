@@ -54,20 +54,16 @@ export default function Authenticated({
         }
     }, [isDashboardRoute, isEspRoute, isTnRoute, serverActiveMode]);
 
-    let visibleNavigation: NavItem[] = [
-        { label: 'Dashboard', routeName: 'dashboard', activePattern: 'dashboard' },
-    ];
+    let visibleNavigation: NavItem[] = [];
 
     if (!isDashboardRoute && activeMode === 'esp') {
         visibleNavigation = [
-            { label: 'Dashboard', routeName: 'dashboard', activePattern: 'dashboard' },
             { label: 'Monitoring', routeName: 'esp.monitor', routeParam: { tab: 'monitor' }, activePattern: 'esp.monitor', tabParam: 'monitor' },
             { label: 'Pattern', routeName: 'esp.monitor', routeParam: { tab: 'pattern' }, activePattern: 'esp.monitor', tabParam: 'pattern' },
             { label: 'History', routeName: 'esp.monitor', routeParam: { tab: 'history' }, activePattern: 'esp.monitor', tabParam: 'history' },
         ];
     } else if (!isDashboardRoute && activeMode === 'tn') {
         visibleNavigation = [
-            { label: 'Dashboard', routeName: 'dashboard', activePattern: 'dashboard' },
             {
                 label: 'Monitoring',
                 routeName: activeTnId ? 'tn.monitor' : 'tn.index',
@@ -112,9 +108,9 @@ export default function Authenticated({
             {/* Fresh Royal Blue & Gold Header */}
             <header className="sticky top-0 z-40 border-b border-blue-900/40 bg-[#0f172a] shadow-[0_4px_25px_0_rgba(15,23,42,0.15)] text-white">
                 <div className="flex h-16 items-center px-4 sm:px-6 lg:px-8">
-                    <Link href={route('dashboard')} className="flex shrink-0 items-center gap-3 group">
+                    <Link href={route('dashboard')} title="Kembali ke Dashboard" className="flex shrink-0 items-center gap-3 group">
                         <ApplicationLogo className="h-9 w-9 filter drop-shadow-[0_0_8px_rgba(250,204,21,0.8)] transition-transform duration-300 group-hover:scale-105" />
-                        <div className="hidden xl:block">
+                        <div className="hidden sm:block">
                             <p className="text-base font-black tracking-wider text-white">
                                 SCADA <span className="text-yellow-400">RETORT</span>
                             </p>
