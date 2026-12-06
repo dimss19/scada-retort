@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import {
     DEFAULT_BAUD,
+    getPortBaudRate,
     getGrantedPorts,
     describeSerialPort,
     scanBrowserPorts,
@@ -74,6 +75,7 @@ export default function BrowserLoggerHost() {
                     label,
                     slave: found.slave,
                     pv: found.pv,
+                    baudRate: found.baudRate,
                     connectedAt: Date.now(),
                     controllerId: session.controllerId,
                 });
@@ -155,6 +157,8 @@ export default function BrowserLoggerHost() {
                 stopRef.current?.();
                 activePortRef.current = cur.port;
                 acquireWakeLock();
+                const activeBaud = cur.baudRate ?? getPortBaudRate(cur.port);
+                const isFastBaud = activeBaud >= 38400;
                 const csrf = (document.querySelector('meta[name="csrf-token"]') as any)?.content || '';
                 setBrowserLogStats({
                     active: true,
@@ -162,7 +166,7 @@ export default function BrowserLoggerHost() {
                     pv: null,
                     decimalPoint: 0,
                     readHz: 0,
-                    baudRate: DEFAULT_BAUD,
+                    baudRate: activeBaud,
                     latestSample: null,
                     lastReadAt: null,
                     lastError: null,
@@ -174,9 +178,9 @@ export default function BrowserLoggerHost() {
                         const c = getSharedBrowserConnection();
                         return c ? { port: c.port, slave: c.slave } : null;
                     },
-                    readIntervalMs: 50,
+                    readIntervalMs: isFastBaud ? 50 : 100,
                     logIntervalMs: 1000,
-                    fullEveryNTicks: 20,
+                    fullEveryNTicks: isFastBaud ? 20 : 10,
                     csrfToken: csrf,
                     onTick: ({ count }) => {
                         // Hanya update stats — JANGAN setShared* di sini
@@ -189,7 +193,7 @@ export default function BrowserLoggerHost() {
                             pv: sample.pv,
                             decimalPoint: sample.decimal_point ?? 0,
                             readHz,
-                            baudRate: DEFAULT_BAUD,
+                            baudRate: activeBaud,
                             latestSample: sample,
                             lastReadAt: Date.now(),
                             controllerId: cur.controllerId,

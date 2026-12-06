@@ -8,6 +8,7 @@ import {
     ensurePortOpen,
     closeSerialPort,
     testModbusConnection,
+    connectAndEnsureMaxBaud,
     getSharedBrowserConnection,
     setSharedBrowserConnection,
     getBrowserLogStats,
@@ -85,21 +86,37 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
             }
             const granted = await getGrantedPorts();
             const idx = granted.indexOf(port);
-            // Verifikasi langsung: baca PV
+            // Scanning otomatis: cek 115200 bps dulu; jika masih default 9600 bps, ubah otomatis ke 115200 bps.
             const slaves = [slaveId, 1, 2, 3].filter((v, i, a) => a.indexOf(v) === i);
-            let lastErr = '';
-            for (const s of slaves) {
-                try {
-                    const { pv } = await testModbusConnection(port, s);
-                    const label = `${describeSerialPort(port, idx >= 0 ? idx : 0)} (slave ${s})`;
-                    setSharedBrowserConnection({ port, label, slave: s, pv, connectedAt: Date.now(), controllerId });
-                    note(`Terhubung: ${label}${pv !== null ? ` — PV ${pv.toFixed(1)} °C` : ''}.`, true);
-                    return;
-                } catch (e: any) {
-                    lastErr = e?.message || String(e);
+            try {
+                const res = await connectAndEnsureMaxBaud(port, slaves, (status) => note(status, true));
+                const label = `${describeSerialPort(port, idx >= 0 ? idx : 0)} (slave ${res.slave})`;
+                setSharedBrowserConnection({
+                    port,
+                    label,
+                    slave: res.slave,
+                    pv: res.pv,
+                    baudRate: res.baudRate,
+                    connectedAt: Date.now(),
+                    controllerId,
+                });
+                const pvText = res.pv !== null ? ` — PV ${res.pv.toFixed(Math.max(1, res.dp))} °C` : '';
+                if (res.upgraded) {
+                    note(
+                        `Terhubung: ${label} — Baudrate TN Autonics otomatis diubah dari 9600 → 115200 bps (RSw.t 5 ms)${pvText}.`,
+                        true,
+                    );
+                } else if (res.warning) {
+                    note(`Terhubung: ${label} (${res.baudRate} bps)${pvText}. ${res.warning}`, false);
+                } else {
+                    note(`Terhubung: ${label} (${res.baudRate} bps)${pvText}.`, true);
                 }
+            } catch (e: any) {
+                note(
+                    `USB terbuka tapi controller DIAM: ${e?.message || e} Cek kabel A/B tidak tertukar, power controller ON, dan slave ID benar.`,
+                    false,
+                );
             }
-            note(`USB terbuka tapi controller DIAM: ${lastErr} Cek kabel A/B tidak tertukar, power controller ON, dan slave ID benar.`, false);
         } catch (e: any) {
             note(`Gagal memilih USB: ${e?.message || e}`, false);
         } finally {

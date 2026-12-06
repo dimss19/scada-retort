@@ -18,10 +18,18 @@ export interface SerialSettings {
 }
 
 export const DEFAULT_BAUD = 115200;
+export const LEGACY_DEFAULT_BAUD = 9600;
+/** Holding register komunikasi TN Autonics (14_Communication.md: 400603 & 400606). */
+export const REG_COMM_BAUDRATE = 602; // 400603 (0x025A): 0=9600, 1=19200, 2=38400, 3=57600, 4=115200
+export const REG_COMM_RWT = 605; // 400606 (0x025D): Response Waiting Time 5..99 ms
+export const TN_BAUD_CODE_115200 = 4;
+export const TN_RWT_FAST_MS = 5;
 /** Jeda antar-frame Modbus RTU half-duplex (t3.5 @ 115200 bps = 1.75 ms; 4 ms aman untuk CH340/FTDI). */
 const INTER_FRAME_DELAY_MS = 4;
 /** Port yg baru dibuka / habis error perlu flush buffer OS sekali saja, bukan tiap tick 50 ms. */
 const portsNeedingFlush = new WeakSet<object>();
+/** Mencatat baudrate aktif per handle port agar perpindahan 115200 <-> 9600 akurat. */
+const portBaudRates = new WeakMap<object, number>();
 
 export function isWebSerialSupported(): boolean {
     return typeof navigator !== 'undefined' && 'serial' in navigator;
@@ -124,22 +132,40 @@ export async function requestSerialPort(): Promise<any | null> {
     }
 }
 
-export async function ensurePortOpen(port: any, baudRate = DEFAULT_BAUD, force = false): Promise<void> {
-    if (force) {
+export function getPortBaudRate(port: any): number {
+    return (port && typeof port === 'object' ? portBaudRates.get(port) : undefined) ?? DEFAULT_BAUD;
+}
+
+export async function ensurePortOpen(port: any, baudRate?: number, force = false): Promise<void> {
+    const currentBaud = port && typeof port === 'object' ? portBaudRates.get(port) : undefined;
+    const targetBaud = baudRate ?? currentBaud ?? DEFAULT_BAUD;
+    const baudChanged = currentBaud !== undefined && currentBaud !== targetBaud;
+
+    if (force || baudChanged) {
         try {
             await port.close();
         } catch {
             // abaikan
         }
+        if (port && typeof port === 'object') portBaudRates.delete(port);
     } else if (port.readable && port.writable) {
-        return; // sudah terbuka
+        if (port && typeof port === 'object' && currentBaud === undefined) {
+            portBaudRates.set(port, targetBaud);
+        }
+        return; // sudah terbuka di baudrate yg sama
     }
     try {
-        await port.open({ baudRate, dataBits: 8, stopBits: 2, parity: 'none', flowControl: 'none' });
+        await port.open({ baudRate: targetBaud, dataBits: 8, stopBits: 2, parity: 'none', flowControl: 'none' });
     } catch (e: any) {
         // Sudah terbuka di tab ini
-        if (e?.name === 'InvalidStateError') return;
+        if (e?.name === 'InvalidStateError') {
+            if (port && typeof port === 'object') portBaudRates.set(port, targetBaud);
+            return;
+        }
         throw e;
+    }
+    if (port && typeof port === 'object') {
+        portBaudRates.set(port, targetBaud);
     }
     // Banyak converter RS485 murah (CH340) butuh DTR/RTS aktif agar bisa TX.
     try {
@@ -157,6 +183,9 @@ export async function closeSerialPort(port: any): Promise<void> {
         await port.close();
     } catch {
         // abaikan
+    }
+    if (port && typeof port === 'object') {
+        portBaudRates.delete(port);
     }
 }
 
@@ -284,7 +313,7 @@ async function transact(port: any, frame: Uint8Array, expectedLen: number, timeo
             // (handle basi setelah cabut-colok). Error device (timeout/CRC)
             // TIDAK diulang — itu masalah kabel/slave, bukan port.
             if (!isTransportError(e)) throw e;
-            await ensurePortOpen(port, DEFAULT_BAUD, true);
+            await ensurePortOpen(port, getPortBaudRate(port), true);
             return transactOnce(port, frame, expectedLen, timeoutMs);
         }
     });
@@ -503,24 +532,164 @@ export async function togglePinViaBrowser(port: any, slave: number, channel: str
     }
 }
 
-/** Scan daftar port browser: buka satu-per-satu, coba baca PV. Kembalikan port yg merespons. */
+export interface ConnectScanResult {
+    slave: number;
+    pv: number | null;
+    dp: number;
+    baudRate: number;
+    upgraded: boolean;
+    warning?: string;
+}
+
+/**
+ * Scanning & auto-upgrade baudrate TN Autonics pada 1 port USB:
+ *  1. Cek dulu di 115200 bps — jika merespons, langsung hubungkan.
+ *  2. Jika tidak merespons di 115200 bps, cek di default pabrik 9600 bps.
+ *  3. Jika terdeteksi di 9600 bps, ubah otomatis RSw.t (400606=5ms) & bPS (400603=4 -> 115200 bps),
+ *     lalu buka ulang port di 115200 bps dan verifikasi.
+ *  4. Jika unit terkunci (Communication Write = DIS.A) atau butuh restart power untuk pindah baudrate,
+ *     tetap hubungkan di 9600 bps agar koneksi tidak putus.
+ */
+export async function connectAndEnsureMaxBaud(
+    port: any,
+    slaves: number[],
+    onProgress?: (status: string) => void,
+    options?: { applyDelayMs?: number },
+): Promise<ConnectScanResult> {
+    const applyDelayMs = options?.applyDelayMs ?? 300;
+    let lastErr = '';
+
+    // 1. Coba langsung di 115200 bps
+    onProgress?.('Mencoba koneksi di 115200 bps...');
+    await ensurePortOpen(port, DEFAULT_BAUD, true);
+    for (const slave of slaves) {
+        try {
+            const { pv, dp } = await testModbusConnection(port, slave, 400);
+            return { slave, pv, dp, baudRate: DEFAULT_BAUD, upgraded: false };
+        } catch (e: any) {
+            lastErr = e?.message || String(e);
+        }
+    }
+
+    // 2. Belum merespons di 115200 — cek apakah unit masih default pabrik 9600 bps
+    onProgress?.('Tidak merespons di 115200 bps, mengecek default 9600 bps...');
+    await ensurePortOpen(port, LEGACY_DEFAULT_BAUD, true);
+    let found9600: { slave: number; pv: number | null; dp: number } | null = null;
+    for (const slave of slaves) {
+        try {
+            const { pv, dp } = await testModbusConnection(port, slave, 600);
+            found9600 = { slave, pv, dp };
+            break;
+        } catch (e: any) {
+            lastErr = e?.message || String(e);
+        }
+    }
+
+    if (!found9600) {
+        throw new Error(
+            lastErr || 'Controller tidak merespons di 115200 bps maupun 9600 bps. Cek kabel A/B, power & slave ID.',
+        );
+    }
+
+    // 3. Terdeteksi di 9600 bps -> ubah otomatis ke 115200 bps (+ RSw.t = 5 ms)
+    const { slave, pv: pv9600, dp: dp9600 } = found9600;
+    onProgress?.(`Terdeteksi di 9600 bps (slave ${slave}). Mengubah otomatis ke 115200 bps...`);
+
+    // Turunkan Response Waiting Time ke 5 ms terlebih dahulu (tidak mengubah baudrate)
+    try {
+        await modbusWriteSingleRegister(port, slave, REG_COMM_RWT, TN_RWT_FAST_MS, 800);
+    } catch {
+        // Opsional — tetap lanjut ubah baudrate
+    }
+
+    let writeRejectedMsg: string | null = null;
+    try {
+        await modbusWriteSingleRegister(port, slave, REG_COMM_BAUDRATE, TN_BAUD_CODE_115200, 1000);
+    } catch (e: any) {
+        const msg = String(e?.message || e);
+        // Exception Modbus (mis. 0x04 saat Communication Write = DIS.A) berarti unit menolak tulis
+        if (msg.toLowerCase().includes('modbus exception')) {
+            writeRejectedMsg =
+                'Unit TN Autonics menolak ubah baudrate (pastikan Communication Write = EN.A di menu COMM). Tetap terhubung di 9600 bps.';
+        }
+        // Jika timeout/CRC, unit bisa jadi langsung pindah ke 115200 saat membalas ACK — lanjut verifikasi di 115200!
+    }
+
+    if (writeRejectedMsg) {
+        return {
+            slave,
+            pv: pv9600,
+            dp: dp9600,
+            baudRate: LEGACY_DEFAULT_BAUD,
+            upgraded: false,
+            warning: writeRejectedMsg,
+        };
+    }
+
+    // 4. Tunggu unit menerapkan baudrate baru, lalu buka ulang port di 115200 bps & verifikasi
+    if (applyDelayMs > 0) await sleep(applyDelayMs);
+    onProgress?.('Memverifikasi koneksi di 115200 bps...');
+    await ensurePortOpen(port, DEFAULT_BAUD, true);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const verified = await testModbusConnection(port, slave, 600);
+            return {
+                slave,
+                pv: verified.pv,
+                dp: verified.dp,
+                baudRate: DEFAULT_BAUD,
+                upgraded: true,
+            };
+        } catch {
+            if (attempt === 0 && applyDelayMs > 0) await sleep(applyDelayMs);
+        }
+    }
+
+    // 5. Jika belum merespons di 115200 (mis. unit butuh restart power), fallback aman ke 9600 bps
+    await ensurePortOpen(port, LEGACY_DEFAULT_BAUD, true);
+    try {
+        const fallback = await testModbusConnection(port, slave, 600);
+        return {
+            slave,
+            pv: fallback.pv,
+            dp: fallback.dp,
+            baudRate: LEGACY_DEFAULT_BAUD,
+            upgraded: false,
+            warning:
+                'Perintah ubah ke 115200 bps sudah dikirim, tetapi unit masih aktif di 9600 bps (kemungkinan butuh restart power TN Autonics). Sementara terhubung di 9600 bps.',
+        };
+    } catch {
+        throw new Error(
+            'Baudrate diubah ke 115200 bps namun verifikasi gagal. Coba matikan lalu nyalakan ulang TN Autonics dan klik Pilih USB lagi.',
+        );
+    }
+}
+
+/** Scan daftar port browser: cek 115200 bps dulu, jika masih 9600 bps otomatis ubah ke 115200 bps. */
 export async function scanBrowserPorts(
     ports: any[],
     slaves: number[],
     onProgress?: (label: string) => void,
-): Promise<{ port: any; index: number; slave: number; pv: number | null }> {
+): Promise<{ port: any; index: number; slave: number; pv: number | null; baudRate: number; upgraded: boolean; warning?: string }> {
     let lastErr = '';
     for (let i = 0; i < ports.length; i++) {
         const port = ports[i];
-        for (const slave of slaves) {
-            try {
-                onProgress?.(`Mencoba ${describeSerialPort(port, i)} slave ${slave}...`);
-                await ensurePortOpen(port);
-                const { pv } = await testModbusConnection(port, slave);
-                return { port, index: i, slave, pv };
-            } catch (e: any) {
-                lastErr = e?.message || String(e);
-            }
+        try {
+            const res = await connectAndEnsureMaxBaud(port, slaves, (status) => {
+                onProgress?.(`${describeSerialPort(port, i)}: ${status}`);
+            });
+            return {
+                port,
+                index: i,
+                slave: res.slave,
+                pv: res.pv,
+                baudRate: res.baudRate,
+                upgraded: res.upgraded,
+                warning: res.warning,
+            };
+        } catch (e: any) {
+            lastErr = e?.message || String(e);
         }
     }
     throw new Error(lastErr || 'Tidak ada USB yg merespons Modbus. Cek kabel A/B & power controller.');
@@ -820,8 +989,9 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
                 try {
                     const conn = options.getConnection();
                     if (conn) {
+                        const activeBaud = getPortBaudRate(conn.port);
                         await closeSerialPort(conn.port).catch(() => undefined);
-                        await ensurePortOpen(conn.port);
+                        await ensurePortOpen(conn.port, activeBaud, true);
                         options.onError?.('Port USB dibuka ulang otomatis.', failures);
                     }
                 } catch {
@@ -875,6 +1045,7 @@ export interface SharedBrowserConnection {
     label: string;
     slave: number;
     pv: number | null;
+    baudRate?: number;
     connectedAt: number;
     /** Controller yg sedang dilayani — logger tetap setor ke sini walau pindah halaman. */
     controllerId: number;
