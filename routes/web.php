@@ -61,6 +61,11 @@ Route::middleware('auth')->group(function () {
     Route::get('/scada', fn () => redirect()->route('tn.index'))->name('scada.index');
     Route::get('/historian', function (\Illuminate\Http\Request $request) {
         $source = $request->query('source', 'all');
+        $tab = $request->query('tab', 'history');
+        if (! in_array($tab, ['history', 'verifikasi'], true)) {
+            $tab = 'history';
+        }
+
         $query = \App\Models\TnProcessHistory::with('controller.machine')
             ->whereNotNull('end_time')
             ->orderByDesc('start_time');
@@ -81,6 +86,7 @@ Route::middleware('auth')->group(function () {
             'histories' => $histories,
             'groups' => $groups,
             'currentSource' => $source,
+            'initialTab' => $tab,
             'tnCount' => $tnCount,
             'espCount' => $espCount,
         ]);

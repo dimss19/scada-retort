@@ -12,7 +12,7 @@ class F0Calculator
     {
         $f0 = 0.0;
         foreach ($logs as $log) {
-            $pv = (float) ($log['pv'] ?? 0);
+            $pv = (float) ($log['pv'] ?? $log['actual'] ?? 0);
             $dp = (int) ($log['decimal_point'] ?? 0);
             if ($dp > 0) {
                 $pv /= 10 ** $dp;

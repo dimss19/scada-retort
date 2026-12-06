@@ -24,6 +24,7 @@ type Props = {
     histories?: any[];
     groups?: { id: number; name: string; color: string }[];
     currentSource?: 'all' | 'tn' | 'esp';
+    initialTab?: 'history' | 'verifikasi';
     tnCount?: number;
     espCount?: number;
 };
@@ -188,7 +189,7 @@ const titles: Record<Module, [string, string]> = {
     database: ['Struktur Database SCADA', 'Daftar tabel operasional dan skema data sistem'],
 };
 
-export default function Operations({ module, histories, groups, currentSource, tnCount, espCount }: Props) {
+export default function Operations({ module, histories, groups, currentSource, initialTab, tnCount, espCount }: Props) {
     const [title, subtitle] = titles[module];
     const content = {
         scada: <Scada />,
@@ -197,6 +198,7 @@ export default function Operations({ module, histories, groups, currentSource, t
                 histories={histories}
                 groups={groups}
                 currentSource={currentSource}
+                initialTab={initialTab}
                 tnCount={tnCount}
                 espCount={espCount}
             />
