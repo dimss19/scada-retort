@@ -13,7 +13,7 @@ import {
     X,
 } from 'lucide-react';
 import { calculateF0FromLogs } from '@/Pages/Tn/retortTelemetry';
-import { compareF0, getHistoryStatus } from './historyHelpers';
+import { compareF0, deduplicateLogsBySecond, getHistoryStatus } from './historyHelpers';
 
 export interface VerificationGroup {
     id: number;
@@ -50,7 +50,7 @@ const getMachineLabel = (batch: any): string => {
 };
 
 const computeBatchMetrics = (batch: any) => {
-    const logs = batch?.log_data || [];
+    const logs = deduplicateLogsBySecond(batch?.log_data || []);
     const temps = logs
         .filter((l: any) => {
             const raw = Math.round(Number(l?.pv ?? l?.actual ?? 0));

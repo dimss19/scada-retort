@@ -148,14 +148,37 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
         // Jalur USB browser: baca semua pattern langsung dari Chrome.
         if (target.shared) {
             setIsScanning(true);
+            let originalPattern = 0;
+            let currentActivePattern = 0;
+            let originalMode: number | null = null;
+            let switchedModeToProg = false;
             try {
+                const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
                 const runState = await modbusReadHoldingRegisters(target.shared.port, target.slave, 0, 1);
                 if (runState[0] === 0) {
                     setScanMessage({ text: 'Controller sedang RUNNING. Stop dulu sebelum scan pattern.', type: 'error' });
                     return;
                 }
+
+                // Cek Communication Write (400607 / addr 606: 0=EN.A, 1=DIS.A) dan Mode (400007 / addr 6: 0=FIX, 1=PROG)
+                let commWriteDisabled = false;
+                try {
+                    const cw = await modbusReadHoldingRegisters(target.shared.port, target.slave, 606, 1);
+                    commWriteDisabled = (cw[0] ?? 0) === 1;
+                } catch {
+                    // abaikan bila gagal baca
+                }
+                try {
+                    const modeRegs = await modbusReadHoldingRegisters(target.shared.port, target.slave, 6, 1);
+                    originalMode = modeRegs[0] ?? 1;
+                } catch {
+                    originalMode = null;
+                }
+
                 const cur = await modbusReadHoldingRegisters(target.shared.port, target.slave, 204, 1);
-                const originalPattern = cur[0] ?? 0;
+                originalPattern = cur[0] ?? 0;
+                currentActivePattern = originalPattern;
+
                 let scannedDp = 1;
                 try {
                     const dpRegs = await modbusReadInputRegisters(target.shared.port, target.slave, 1001, 1);
@@ -163,7 +186,7 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
                 } catch {
                     // fallback dp=1
                 }
-                const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
                 let saved = 0;
                 let overwritten = 0;
                 let skipped = 0;
@@ -178,50 +201,115 @@ export default function Index({ recipes = [], controllers = [] }: { recipes?: an
                     });
                     return res.data;
                 };
-                for (let p = 0; p < 10; p++) {
-                    setScanMessage({ text: `Scan via USB: membaca pattern ${p}/9...`, type: 'info' });
-                    await modbusWriteSingleRegister(target.shared.port, target.slave, 204, p);
-                    await wait(150);
+
+                const saveScannedPattern = async (p: number, config: number[], steps: number[]) => {
+                    if ((config[8] ?? 0) <= 0) return;
+                    const data = await postScanSave(p, config, steps);
+                    if (data.duplicate && data.existing) {
+                        const choice = await new Promise<'overwrite' | 'create' | 'skip'>((resolve) => {
+                            setDupPrompt({
+                                pattern: p,
+                                existing: data.existing,
+                                newSteps: config[8] ?? 0,
+                                resolve,
+                            });
+                        });
+                        setDupPrompt(null);
+                        if (choice !== 'skip') {
+                            const data2 = await postScanSave(p, config, steps, choice);
+                            if (data2.updated) overwritten++;
+                            else saved++;
+                        } else {
+                            await postScanSave(p, config, steps, 'skip');
+                            skipped++;
+                        }
+                    } else if (data.updated) {
+                        overwritten++;
+                    } else {
+                        saved++;
+                    }
+                };
+
+                // Jika Communication Write = DIS.A, semua FC06 ditolak dengan Exception 0x04 (14_Communication.md).
+                // Tetap baca pattern aktif sekarang secara read-only lalu beri petunjuk jelas.
+                if (commWriteDisabled) {
+                    setScanMessage({ text: `Communication Write = DIS.A, membaca Pattern aktif (PTN.${originalPattern}) saja...`, type: 'info' });
                     const config = await modbusReadHoldingRegisters(target.shared.port, target.slave, 200, 9);
                     const steps = await modbusReadHoldingRegisters(target.shared.port, target.slave, 209, 40);
-                    if ((config[8] ?? 0) > 0) {
-                        const data = await postScanSave(p, config, steps);
-                        if (data.duplicate && data.existing) {
-                            // Popup identik: tunggu pilihan user (timpa / simpan baru / lewati)
-                            const choice = await new Promise<'overwrite' | 'create' | 'skip'>((resolve) => {
-                                setDupPrompt({
-                                    pattern: p,
-                                    existing: data.existing,
-                                    newSteps: config[8] ?? 0,
-                                    resolve,
-                                });
-                            });
-                            setDupPrompt(null);
-                            if (choice !== 'skip') {
-                                const data2 = await postScanSave(p, config, steps, choice);
-                                if (data2.updated) overwritten++;
-                                else saved++;
-                            } else {
-                                await postScanSave(p, config, steps, 'skip');
-                                skipped++;
-                            }
-                        } else if (data.updated) {
-                            overwritten++;
-                        } else {
-                            saved++;
-                        }
+                    await saveScannedPattern(originalPattern, config, steps);
+                    setScanMessage({
+                        text: `Hanya PTN.${originalPattern} yang terbaca karena Communication Write di TN Autonics = DIS.A (menolak pindah pattern). Ubah COMM → Co.Wr menjadi EN.A di panel TN Autonics untuk scan semua Pattern 0–9.`,
+                        type: 'error',
+                    });
+                    if (saved > 0 || overwritten > 0) router.reload();
+                    return;
+                }
+
+                // Jika controller sedang di mode FIX (400007=0), pindah sementara ke PROG (1) agar tulis PTN (204) diizinkan.
+                if (originalMode === 0) {
+                    setScanMessage({ text: 'Controller di mode FIX — berpindah sementara ke mode PROG untuk scan pattern...', type: 'info' });
+                    try {
+                        await modbusWriteSingleRegister(target.shared.port, target.slave, 6, 1);
+                        switchedModeToProg = true;
+                        await wait(250);
+                    } catch {
+                        // Lanjutkan — jika memang terkunci akan tertangkap di pesan error diagnostik di bawah
                     }
                 }
-                await modbusWriteSingleRegister(target.shared.port, target.slave, 204, originalPattern);
-                setScanMessage({
-                    text: `Scan USB selesai: ${saved} tersimpan${overwritten > 0 ? `, ${overwritten} ditimpa` : ''}${skipped > 0 ? `, ${skipped} dilewati` : ''}.`,
-                    type: 'success',
-                });
-                router.reload();
+
+                // Scan mulai dari pattern yang sedang aktif dulu (tanpa perlu tulis register 204), baru sisanya 0..9
+                const scanOrder = [originalPattern, ...Array.from({ length: 10 }, (_, i) => i).filter((i) => i !== originalPattern)];
+                const writeBlockedPatterns: number[] = [];
+
+                for (const p of scanOrder) {
+                    setScanMessage({ text: `Scan via USB: membaca pattern ${p}/9...`, type: 'info' });
+                    if (p !== currentActivePattern) {
+                        try {
+                            await modbusWriteSingleRegister(target.shared.port, target.slave, 204, p);
+                            currentActivePattern = p;
+                            await wait(200);
+                        } catch (writeErr: any) {
+                            const errText = String(writeErr?.message || writeErr);
+                            if (errText.toLowerCase().includes('exception 0x4')) {
+                                writeBlockedPatterns.push(p);
+                                // Jika pattern kedua langsung kena 0x04 juga, kemungkinan unit terkunci (Co.Wr=DIS.A / Lock=ON / Mode FIX)
+                                if (writeBlockedPatterns.length >= 2) break;
+                                continue;
+                            }
+                            throw writeErr;
+                        }
+                    }
+                    const config = await modbusReadHoldingRegisters(target.shared.port, target.slave, 200, 9);
+                    const steps = await modbusReadHoldingRegisters(target.shared.port, target.slave, 209, 40);
+                    await saveScannedPattern(p, config, steps);
+                }
+
+                if (writeBlockedPatterns.length > 0) {
+                    setScanMessage({
+                        text: `TN Autonics menolak perpindahan pattern (Exception 0x04). Pattern aktif PTN.${originalPattern} tetap dipindai (${saved} baru, ${overwritten} diperbarui). Untuk scan semua Pattern 0–9, pastikan di panel TN Autonics: Mode = PROG, Communication Write (Co.Wr) = EN.A, Lock/Password = OFF, dan status = STOP.`,
+                        type: 'error',
+                    });
+                } else {
+                    setScanMessage({
+                        text: `Scan USB selesai: ${saved} tersimpan${overwritten > 0 ? `, ${overwritten} ditimpa` : ''}${skipped > 0 ? `, ${skipped} dilewati` : ''}.`,
+                        type: 'success',
+                    });
+                }
+                if (saved > 0 || overwritten > 0 || writeBlockedPatterns.length === 0) {
+                    router.reload();
+                }
             } catch (error: any) {
                 const msg = error.response?.data?.message || error.response?.data?.error || error.message || 'Gagal memindai pattern via USB.';
                 setScanMessage({ text: msg, type: 'error' });
             } finally {
+                if (target.shared) {
+                    if (currentActivePattern !== originalPattern) {
+                        await modbusWriteSingleRegister(target.shared.port, target.slave, 204, originalPattern).catch(() => undefined);
+                    }
+                    if (switchedModeToProg && originalMode !== null) {
+                        await modbusWriteSingleRegister(target.shared.port, target.slave, 6, originalMode).catch(() => undefined);
+                    }
+                }
                 setIsScanning(false);
             }
             return;

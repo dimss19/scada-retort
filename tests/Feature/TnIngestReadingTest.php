@@ -103,7 +103,10 @@ class TnIngestReadingTest extends TestCase
         $user = User::factory()->create();
         $tn = $this->makeController();
 
-        $send = function (int $mv) use ($user, $tn) {
+        $baseTime = \Illuminate\Support\Carbon::parse('2026-12-06 10:00:00');
+        $step = 0;
+        $send = function (int $mv) use ($user, $tn, $baseTime, &$step) {
+            \Illuminate\Support\Carbon::setTestNow($baseTime->copy()->addSeconds($step++));
             $payload = $this->payload();
             $payload['heating_mv'] = $mv;
             $payload['run_status'] = $mv > 0 ? false : true;
@@ -125,6 +128,7 @@ class TnIngestReadingTest extends TestCase
         $this->assertGreaterThanOrEqual(3, count($open->log_data ?? []));
 
         $send(0)->assertOk();   // mv=0 lagi: tidak boleh dobel
+        \Illuminate\Support\Carbon::setTestNow();
         $this->assertEquals(1, \App\Models\TnProcessHistory::where('tn_controller_id', $tn->id)->count());
     }
 }

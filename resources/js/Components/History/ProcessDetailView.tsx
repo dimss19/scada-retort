@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import RetortThermalChart from '@/Components/Tn/RetortThermalChart';
 import { calculateF0FromLogs } from '@/Pages/Tn/retortTelemetry';
-import { compareF0 } from './historyHelpers';
+import { compareF0, deduplicateLogsBySecond } from './historyHelpers';
 
 export interface ProcessBatchItem {
     id: number;
@@ -63,9 +63,7 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
     }, []);
 
     const logs = useMemo(() => {
-        return [...(batch.log_data || [])].sort(
-            (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
-        );
+        return deduplicateLogsBySecond(batch.log_data || []);
     }, [batch.log_data]);
 
     const startTime = new Date(batch.start_time);

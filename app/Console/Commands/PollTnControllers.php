@@ -119,9 +119,7 @@ class PollTnControllers extends Command
                             'created_at' => $now,
                         ];
 
-                        TnGapInterpolator::fillGapIfNeeded($prev, $nextAttributes, $now);
-
-                        $reading = TnReading::create($nextAttributes);
+                        $reading = TnGapInterpolator::upsertReadingForSecond($controller, $nextAttributes, $now);
 
                         // Backend History Tracking (dibagi dgn ingest browser)
                         TnHistoryTracker::track($controller, $heatingMv);

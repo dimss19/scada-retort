@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\TnController;
 use App\Models\TnReading;
 use Illuminate\Support\Carbon;
 
@@ -115,5 +116,97 @@ class TnGapInterpolator
         }
 
         return $created;
+    }
+
+    /**
+     * Pastikan hanya ada 1 baris TnReading dalam 1 detik untuk controller yang sama.
+     * Jika sudah ada baris pada detik yang sama, ubah/timpa dengan data & timestamp terbaru
+     * (dan bersihkan baris duplikat lain pada detik itu bila ada).
+     * Jika belum ada baris pada detik tersebut, jalankan interpolasi gap 1–3 detik (bila memenuhi syarat)
+     * lalu simpan baris baru.
+     *
+     * @param  array<string, mixed>  $nextAttributes
+     */
+    public static function upsertReadingForSecond(TnController $tn, array $nextAttributes, Carbon $now): TnReading
+    {
+        $secondStart = $now->copy()->startOfSecond();
+        $secondEnd = $now->copy()->endOfSecond();
+
+        $sameSecondRows = TnReading::where('tn_controller_id', $tn->id)
+            ->where('created_at', '>=', $secondStart)
+            ->where('created_at', '<=', $secondEnd)
+            ->orderBy('id')
+            ->get();
+
+        if ($sameSecondRows->isNotEmpty()) {
+            /** @var TnReading $latest */
+            $latest = $sameSecondRows->last();
+            if ($sameSecondRows->count() > 1) {
+                $olderIds = $sameSecondRows->slice(0, -1)->pluck('id')->all();
+                TnReading::whereIn('id', $olderIds)->delete();
+            }
+            $latest->fill($nextAttributes);
+            $latest->created_at = $now;
+            $latest->save();
+
+            return $latest;
+        }
+
+        $prev = $tn->readings()->latest('id')->first();
+        self::fillGapIfNeeded($prev, $nextAttributes, $now);
+
+        return TnReading::create($nextAttributes);
+    }
+
+    /**
+     * Deduplikasi daftar log/reading agar hanya ada 1 data per detik (Y-m-d H:i:s).
+     * Bila terdapat beberapa entri pada detik yang sama, gunakan data dengan timestamp terbaru.
+     *
+     * @param  array<int, array<string, mixed>>  $logs
+     * @return array<int, array<string, mixed>>
+     */
+    public static function deduplicateLogsBySecond(array $logs): array
+    {
+        if (count($logs) <= 1) {
+            return array_values($logs);
+        }
+
+        $indexed = [];
+        foreach (array_values($logs) as $idx => $item) {
+            $rawTs = $item['created_at'] ?? $item['timestamp'] ?? null;
+            $ms = null;
+            if ($rawTs !== null && $rawTs !== '') {
+                try {
+                    $ms = (int) round(Carbon::parse($rawTs)->getTimestampMs());
+                } catch (\Throwable) {
+                    $ms = null;
+                }
+            }
+            $indexed[] = ['item' => $item, 'ms' => $ms, 'idx' => $idx];
+        }
+
+        usort($indexed, static function (array $a, array $b): int {
+            if ($a['ms'] !== null && $b['ms'] !== null && $a['ms'] !== $b['ms']) {
+                return $a['ms'] <=> $b['ms'];
+            }
+            return $a['idx'] <=> $b['idx'];
+        });
+
+        $bySecond = [];
+        $withoutTs = [];
+        foreach ($indexed as $entry) {
+            if ($entry['ms'] === null) {
+                $withoutTs[] = $entry['item'];
+                continue;
+            }
+            $secondKey = intdiv($entry['ms'], 1000);
+            // Karena sudah terurut kronologis (timestamp naik, lalu urutan masuk),
+            // penimpaan otomatis mempertahankan data dengan timestamp terbaru pada detik tersebut.
+            $bySecond[$secondKey] = $entry['item'];
+        }
+
+        ksort($bySecond);
+
+        return array_merge(array_values($bySecond), $withoutTs);
     }
 }

@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import ProcessDetailView from './ProcessDetailView';
 import BatchVerificationPanel from './BatchVerificationPanel';
-import { compareF0, getHistoryStatus } from './historyHelpers';
+import { compareF0, deduplicateLogsBySecond, getHistoryStatus } from './historyHelpers';
 import { calculateF0FromLogs } from '@/Pages/Tn/retortTelemetry';
 
 const Panel = ({ title, children, className = '' }: { title?: string; children: ReactNode; className?: string }) => (
@@ -219,9 +219,7 @@ export default function HistorianList({
     };
 
     const getChronologicalLogs = (batch: any) => {
-        return [...(batch.log_data || [])].sort((a: any, b: any) => {
-            return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
-        });
+        return deduplicateLogsBySecond(batch.log_data || []);
     };
 
     const handleDownload = (batch: any, format: 'excel' | 'pdf') => {
@@ -595,8 +593,8 @@ export default function HistorianList({
                                 const durationMinutes = endTime
                                     ? Math.round((endTime.getTime() - startTime.getTime()) / 60000)
                                     : null;
-                                const logCount = h.log_data?.length || 0;
-                                const logs = h.log_data || [];
+                                const logs = deduplicateLogsBySecond(h.log_data || []);
+                                const logCount = logs.length;
                                 const maxPv = logs.length > 0 ? Math.max(...logs.map(normalizePv)) : 0;
                                 const isEsp = h.source_type === 'esp';
                                 const machineName = isEsp

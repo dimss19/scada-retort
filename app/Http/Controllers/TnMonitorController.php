@@ -113,8 +113,8 @@ class TnMonitorController extends Controller
                 // abaikan filter invalid
             }
         }
-        $readings = $query->latest()->limit($limit)->get()->reverse()->values();
-        return response()->json($readings);
+        $readings = $query->latest()->limit($limit)->get()->reverse()->values()->toArray();
+        return response()->json(TnGapInterpolator::deduplicateLogsBySecond($readings));
     }
 
     public function activeHistory(TnController $tn)
@@ -135,14 +135,13 @@ class TnMonitorController extends Controller
             'log_data' => 'required|array',
         ]);
 
-        $logs = $request->log_data;
+        $logs = TnGapInterpolator::deduplicateLogsBySecond($request->log_data);
         if (empty($logs)) {
             return response()->json(['success' => false, 'message' => 'No logs to save']);
         }
 
-        // Logs are stored newest first in frontend, reverse to get start and end time correctly
-        $startTime = $logs[count($logs) - 1]['created_at'];
-        $endTime = $logs[0]['created_at'];
+        $startTime = $logs[0]['created_at'] ?? $logs[0]['timestamp'];
+        $endTime = $logs[count($logs) - 1]['created_at'] ?? $logs[count($logs) - 1]['timestamp'];
 
         \App\Models\TnProcessHistory::create([
             'source_type' => 'tn',
@@ -255,10 +254,9 @@ class TnMonitorController extends Controller
             'created_at' => $now,
         ];
 
-        // Jika data sempat terputus 1–3 detik (dan tidak sedang alarm), isi celah dengan interpolasi linear
-        TnGapInterpolator::fillGapIfNeeded($prev, $nextAttributes, $now);
-
-        $reading = TnReading::create($nextAttributes);
+        // Pastikan hanya ada 1 data per detik (timpa dengan data & timestamp terbaru jika detik sama);
+        // bila ada celah 1–3 detik (tanpa alarm), isi celah diam-diam dengan interpolasi linear.
+        $reading = TnGapInterpolator::upsertReadingForSecond($tn, $nextAttributes, $now);
 
         // Auto-history: proses dianggap selesai saat heating_mv kembali 0 —
         // history langsung ditutup + snapshot log tersimpan (sama spt poller).

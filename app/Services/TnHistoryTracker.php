@@ -81,6 +81,7 @@ class TnHistoryTracker
                     ->orderBy('created_at')
                     ->get()
                     ->toArray();
+                $readings = TnGapInterpolator::deduplicateLogsBySecond($readings);
                 $history->update([
                     'end_time' => $endTime,
                     'log_data' => $readings,

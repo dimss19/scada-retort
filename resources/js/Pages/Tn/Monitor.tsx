@@ -3,6 +3,7 @@ import { router } from '@inertiajs/react';
 import { PageProps, ScadaCanvas as ScadaCanvasType, ScadaMapping } from '@/types';
 import { TnController } from '@/types/tn';
 import RetortMonitorShell from '@/Components/Tn/RetortMonitorShell';
+import { deduplicateLogsBySecond } from '@/Components/History/historyHelpers';
 import {
     buildRetortEvents,
     buildRetortTelemetry,
@@ -95,7 +96,7 @@ export default function Monitor({ controller, latestReading: initialReading }: P
 
             if (appendHistory) {
                 setHistory((previous) => {
-                    const next = [...previous, newReading];
+                    const next = deduplicateLogsBySecond([...previous, newReading]);
                     return next.length > 1800 ? next.slice(next.length - 1800) : next;
                 });
             }
@@ -125,8 +126,9 @@ export default function Monitor({ controller, latestReading: initialReading }: P
                 const data = await response.json();
                 if (!isMounted || !Array.isArray(data)) return;
 
-                setHistory(data);
-                const latest = data[data.length - 1];
+                const deduped = deduplicateLogsBySecond(data);
+                setHistory(deduped);
+                const latest = deduped[deduped.length - 1];
 
                 if (latest && (replaceLatest || !hasFreshUsbLive())) {
                     const timestamp = getReadingTimestamp(latest);

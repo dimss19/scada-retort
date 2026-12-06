@@ -247,4 +247,55 @@ class GapInterpolationTest extends TestCase
             ->assertJsonMissingPath('interpolated_count');
         $this->assertSame(2, TnReading::where('tn_controller_id', $this->controller->id)->count());
     }
+
+    public function test_overwrites_same_second_duplicate_with_latest_value_and_timestamp(): void
+    {
+        $t0 = Carbon::parse('2026-12-06 10:00:10.150');
+        Carbon::setTestNow($t0);
+        $first = $this->actingAs($this->user)->postJson(route('tn.ingest-reading', $this->controller), [
+            'pv' => 1000,
+            'decimal_point' => 1,
+            'sv' => 1210,
+            'heating_mv' => 500,
+            'run_status' => false,
+            'alarm_bits' => 0,
+        ]);
+        $first->assertOk();
+
+        // Data kedua masuk di detik yang SAMA (10:00:10.850) -> harus menimpa, bukan duplikat
+        $t0Later = Carbon::parse('2026-12-06 10:00:10.850');
+        Carbon::setTestNow($t0Later);
+        $second = $this->actingAs($this->user)->postJson(route('tn.ingest-reading', $this->controller), [
+            'pv' => 1018,
+            'decimal_point' => 1,
+            'sv' => 1210,
+            'heating_mv' => 520,
+            'run_status' => false,
+            'alarm_bits' => 0,
+        ]);
+        Carbon::setTestNow();
+
+        $second->assertOk();
+
+        $readings = TnReading::where('tn_controller_id', $this->controller->id)->get();
+        $this->assertCount(1, $readings);
+        $this->assertSame(1018, (int) $readings[0]->pv);
+        $this->assertSame(520, (int) $readings[0]->heating_mv);
+        $this->assertSame($first->json('reading_id'), $second->json('reading_id'));
+    }
+
+    public function test_readings_endpoint_deduplicates_legacy_same_second_rows_keeping_latest(): void
+    {
+        $this->seedReading(Carbon::parse('2026-12-06 10:00:10'), ['pv' => 1000]);
+        $this->seedReading(Carbon::parse('2026-12-06 10:00:10'), ['pv' => 1009]);
+        $this->seedReading(Carbon::parse('2026-12-06 10:00:11'), ['pv' => 1020]);
+
+        $res = $this->actingAs($this->user)->getJson(route('tn.readings', $this->controller));
+        $res->assertOk();
+
+        $rows = $res->json();
+        $this->assertCount(2, $rows);
+        $this->assertSame(1009, (int) $rows[0]['pv']);
+        $this->assertSame(1020, (int) $rows[1]['pv']);
+    }
 }
