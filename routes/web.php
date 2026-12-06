@@ -14,7 +14,8 @@ Route::get('/', function () {
     ]);
 });
 
-Route::get('/dashboard', function () {
+Route::get('/dashboard', function (\Illuminate\Http\Request $request) {
+    $request->session()->forget('active_mode');
     $selectedCode = 'RT-001';
     $lastSeen = \Illuminate\Support\Facades\Cache::get("device.{$selectedCode}.last_seen");
     $isEspOnline = $lastSeen && (now()->timestamp - $lastSeen < 30);
@@ -58,10 +59,31 @@ Route::post('/system-mode', function (\Illuminate\Http\Request $request) {
 
 Route::middleware('auth')->group(function () {
     Route::get('/scada', fn () => redirect()->route('tn.index'))->name('scada.index');
-    Route::get('/historian', function () {
-        $histories = \App\Models\TnProcessHistory::with('controller.machine')->orderBy('start_time')->get();
-        $groups = \App\Models\HistoryGroup::orderBy('name')->get(['id', 'name', 'color']);
-        return Inertia::render('Operations', ['module' => 'historian', 'histories' => $histories, 'groups' => $groups]);
+    Route::get('/historian', function (\Illuminate\Http\Request $request) {
+        $source = $request->query('source', 'all');
+        $query = \App\Models\TnProcessHistory::with('controller.machine')
+            ->whereNotNull('end_time')
+            ->orderByDesc('start_time');
+
+        if ($source === 'tn') {
+            $query->tn();
+        } elseif ($source === 'esp') {
+            $query->esp();
+        }
+
+        $histories = $query->get();
+        $groups = \App\Models\HistoryGroup::orderBy('id')->get();
+        $tnCount = \App\Models\TnProcessHistory::whereNotNull('end_time')->tn()->count();
+        $espCount = \App\Models\TnProcessHistory::whereNotNull('end_time')->esp()->count();
+
+        return Inertia::render('Operations', [
+            'module' => 'historian',
+            'histories' => $histories,
+            'groups' => $groups,
+            'currentSource' => $source,
+            'tnCount' => $tnCount,
+            'espCount' => $espCount,
+        ]);
     })->name('historian.index');
     Route::get('/historian/{history}', [\App\Http\Controllers\HistoryController::class, 'show'])->name('historian.show');
     Route::post('/historian/{history}/export-pdf', [\App\Http\Controllers\HistoryController::class, 'exportPdf'])->name('historian.export-pdf');
@@ -129,6 +151,7 @@ Route::middleware('auth')->group(function () {
     // === ESP32 Monitoring Logger ===
     Route::prefix('esp')->group(function () {
         Route::get('/monitor', [\App\Http\Controllers\EspMonitorController::class, 'index'])->name('esp.monitor');
+        Route::post('/history', [\App\Http\Controllers\EspMonitorController::class, 'saveHistory'])->name('esp.history.save');
         Route::post('/pattern', [\App\Http\Controllers\EspMonitorController::class, 'savePattern'])->name('esp.pattern.save');
         Route::get('/live', [\App\Http\Controllers\EspMonitorController::class, 'liveData'])->name('esp.live');
         Route::get('/stream', [\App\Http\Controllers\EspMonitorController::class, 'stream'])->name('esp.stream');
@@ -147,3 +170,5 @@ Route::middleware('auth')->group(function () {
 
 require __DIR__.'/auth.php';
 require __DIR__.'/installer.php';
+
+

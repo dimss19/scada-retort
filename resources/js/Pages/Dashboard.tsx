@@ -101,7 +101,7 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
                                 </p>
 
                                 {/* Info Box Spesifikasi RS-485 */}
-                                <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50/70 p-5 space-y-3.5">
+                                <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50/70 p-5 space-y-3.5">
                                     <div className="flex items-center justify-between border-b border-slate-200/70 pb-3">
                                         <span className="text-xs font-semibold text-slate-500">Protokol Serial</span>
                                         <span className="text-xs font-mono font-bold text-blue-700">Modbus RTU (Baudrate 9600)</span>

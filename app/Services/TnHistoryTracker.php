@@ -27,6 +27,7 @@ class TnHistoryTracker
 
         if ($heatingMv > 0 && !$activeHistoryId) {
             $history = TnProcessHistory::create([
+                'source_type' => 'tn',
                 'tn_controller_id' => $controller->id,
                 'start_time' => Carbon::now(),
             ]);

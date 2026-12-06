@@ -1,0 +1,12 @@
+CompileFlags:
+  Add:
+    - -xc++
+    - -std=c++17
+    - -w
+    - -fsyntax-only
+
+Diagnostics:
+  Suppress:
+    - pp_file_not_found
+    - drv_compilation_request
+    - "*"

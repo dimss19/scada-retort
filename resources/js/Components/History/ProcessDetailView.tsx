@@ -20,6 +20,8 @@ import { compareF0 } from './historyHelpers';
 
 export interface ProcessBatchItem {
     id: number;
+    source_type?: 'tn' | 'esp';
+    device_code?: string | null;
     tn_controller_id?: number;
     start_time: string;
     end_time?: string | null;
@@ -78,12 +80,16 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
         endTime ? endTime.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : 'Sedang Berjalan'
     }`;
 
-    const rawMachineTitle =
-        batch.controller?.machine?.machine_name ||
-        (batch.controller as any)?.name ||
-        batch.controller?.model_type ||
-        `Controller #${batch.tn_controller_id || batch.id}`;
-    const machineTitle = rawMachineTitle.replace(/Retort TNS/gi, 'TN').replace(/TNS Controller/gi, 'TN').replace(/^TNS$/i, 'TN');
+    const isEsp = batch.source_type === 'esp';
+    const rawMachineTitle = isEsp
+        ? `ESP32 RetortLogger (${batch.device_code || 'RT-001'})`
+        : (batch.controller?.machine?.machine_name ||
+           (batch.controller as any)?.name ||
+           batch.controller?.model_type ||
+           `Controller #${batch.tn_controller_id || batch.id}`);
+    const machineTitle = isEsp
+        ? rawMachineTitle
+        : rawMachineTitle.replace(/Retort TNS/gi, 'TN').replace(/TNS Controller/gi, 'TN').replace(/^TNS$/i, 'TN');
 
     // Target SV detection from logs
     const targetSv = useMemo(() => {
@@ -553,63 +559,13 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
                     <strong>Laporan Sterilisasi Batch #${batch.id}</strong> — Siap untuk dicetak atau disimpan sebagai PDF.
                 </div>
                 <div style="display: flex; gap: 8px;">
-                    <button id="btnSavePdf" class="btn-print" style="background: #2563eb;">Simpan File PDF</button>
-                    <button id="btnPrintNative" class="btn-print" style="background: #1e3a5f;">Cetak ke Printer</button>
+                    <button id="btnSavePdf" class="btn-print" style="background: #2563eb;" onclick="window.print()">Simpan / Cetak PDF</button>
                     <button onclick="window.close()" class="btn-close">Tutup</button>
                 </div>
             </div>
         ` : '';
 
-        const previewScriptHtml = isForPreview ? `
-            <script>
-                document.getElementById('btnSavePdf')?.addEventListener('click', function() {
-                    if (window.opener && window.opener.saveReportPdf) {
-                        window.opener.saveReportPdf();
-                    } else {
-                        fetch('/historian/${batch.id}/export-pdf', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ html: document.documentElement.outerHTML })
-                        })
-                        .then(function(res) { return res.blob(); })
-                        .then(function(blob) {
-                            var url = URL.createObjectURL(blob);
-                            var a = document.createElement('a');
-                            a.href = url;
-                            a.download = 'Laporan_Batch_${batch.id}.pdf';
-                            document.body.appendChild(a);
-                            a.click();
-                            document.body.removeChild(a);
-                            URL.revokeObjectURL(url);
-                        })
-                        .catch(function(err) {
-                            alert('Gagal mendownload PDF: ' + err.message);
-                        });
-                    }
-                });
-
-                document.getElementById('btnPrintNative')?.addEventListener('click', function() {
-                    if (window.opener && window.opener.printReportNative) {
-                        window.opener.printReportNative();
-                    } else {
-                        fetch('/historian/${batch.id}/print-native', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ html: document.documentElement.outerHTML })
-                        })
-                        .then(function(res) { return res.json(); })
-                        .then(function(data) {
-                            if (!data.success) {
-                                window.print();
-                            }
-                        })
-                        .catch(function() {
-                            window.print();
-                        });
-                    }
-                });
-            </script>
-        ` : '';
+        const previewScriptHtml = '';
 
         return `
             <!DOCTYPE html>
@@ -1203,7 +1159,16 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
             <div className="rounded-3xl border border-slate-200/90 bg-white/95 p-6 shadow-lg backdrop-blur-xl">
                 <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                        <div className="flex items-center gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                            {isEsp ? (
+                                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 px-2.5 py-1 text-xs font-black shadow-sm">
+                                    ESP32 Logger (WiFi/MQTT)
+                                </span>
+                            ) : (
+                                <span className="inline-flex items-center gap-1 rounded-lg bg-blue-100 text-blue-900 border border-blue-300 px-2.5 py-1 text-xs font-black shadow-sm">
+                                    Autonics TN (RS-485)
+                                </span>
+                            )}
                             <h2 className="text-2xl font-black tracking-tight text-slate-900">
                                 Proses #{batch.id} ({machineTitle})
                             </h2>
@@ -1287,7 +1252,7 @@ export default function ProcessDetailView({ batch, onBack, groups = [] }: Props)
                                 <h2 className="font-extrabold text-slate-900 text-lg tracking-tight">Tulis & Verifikasi Batch (UNVERIFIED)</h2>
                             </div>
                             <p className="text-xs text-rose-700 mt-1 font-semibold">
-                                ⚠️ Batch ini belum diverifikasi. F0 sistem: {systemF0.toFixed(2)} min — Lengkapi data di bawah ini lalu klik Simpan Verifikasi.
+                                Batch ini belum diverifikasi. F0 sistem: {systemF0.toFixed(2)} min — Lengkapi data di bawah ini lalu klik Simpan Verifikasi.
                             </p>
                         </div>
                         <span className="text-[11px] font-black px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 border border-rose-300 uppercase tracking-wide">
