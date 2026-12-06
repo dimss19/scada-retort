@@ -65,7 +65,7 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
         COMM: {
             'COmP': 'RTU',
             'AdRS': 1,
-            'bPS': 9600,
+            'bPS': 115200,
             'PRTY': 'NONE',
             'StP': 2,
             'RSw.t': 20,
@@ -1186,15 +1186,15 @@ export default function Form({ recipe, users = [], controllers = [] }: { recipe?
                                 <div>
                                     <label className="block text-xs font-mono font-black text-slate-800 uppercase">bPS (Baudrate)</label>
                                     <select
-                                        value={data.tn_config?.COMM?.['bPS'] ?? 9600}
+                                        value={data.tn_config?.COMM?.['bPS'] ?? 115200}
                                         onChange={e => updateTnConfig('COMM', 'bPS', parseInt(e.target.value))}
                                         className="mt-1.5 block w-full rounded-xl border-slate-300 bg-slate-50 text-slate-900 font-bold text-xs py-2.5 px-3"
                                     >
-                                        <option value="9600">9600 bps (Default)</option>
+                                        <option value="9600">9600 bps</option>
                                         <option value="19200">19200 bps</option>
                                         <option value="38400">38400 bps</option>
                                         <option value="57600">57600 bps</option>
-                                        <option value="115200">115200 bps</option>
+                                        <option value="115200">115200 bps (Maksimal)</option>
                                     </select>
                                 </div>
                                 <div>

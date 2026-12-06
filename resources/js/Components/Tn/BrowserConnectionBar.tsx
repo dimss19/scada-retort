@@ -174,7 +174,9 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                     <span className="font-mono text-xs font-bold text-slate-700">
                         {shared.label}
                         {health === 'live' && (
-                            <span className="ml-2 text-emerald-700">● LOG {stats.count} data (1 detik)</span>
+                            <span className="ml-2 text-emerald-700">
+                                ● BACA {stats.readHz} Hz · LOG {stats.count} data (1 detik) · {stats.baudRate} bps
+                            </span>
                         )}
                         {health === 'stale' && (
                             <span className="ml-2 text-rose-600">○ tidak ada data &gt; 4 detik — cek kabel / colok ulang</span>

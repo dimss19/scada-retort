@@ -295,7 +295,7 @@ def main():
     
     # Common arguments
     parser.add_argument("--port", required=False, help="Serial port (e.g., COM3, /dev/ttyUSB0)")
-    parser.add_argument("--baud", type=int, default=9600, help="Baudrate")
+    parser.add_argument("--baud", type=int, default=115200, help="Baudrate")
     parser.add_argument("--parity", default="N", help="Parity (N, E, O)")
     parser.add_argument("--stopbits", type=int, default=2, help="Stop bits")
     parser.add_argument("--timeout", type=float, default=1.0, help="Timeout in seconds")

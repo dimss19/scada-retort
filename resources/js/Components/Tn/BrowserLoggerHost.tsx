@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import {
+    DEFAULT_BAUD,
     getGrantedPorts,
     describeSerialPort,
     scanBrowserPorts,
@@ -138,7 +139,16 @@ export default function BrowserLoggerHost() {
                     stopRef.current = null;
                     activePortRef.current = null;
                     releaseWakeLock();
-                    setBrowserLogStats({ active: false, pv: null, decimalPoint: 0, lastReadAt: null, controllerId: null });
+                    setBrowserLogStats({
+                        active: false,
+                        pv: null,
+                        decimalPoint: 0,
+                        readHz: 0,
+                        baudRate: DEFAULT_BAUD,
+                        latestSample: null,
+                        lastReadAt: null,
+                        controllerId: null,
+                    });
                     return;
                 }
                 if (cur.port === activePortRef.current) return; // loop sudah jalan
@@ -146,22 +156,44 @@ export default function BrowserLoggerHost() {
                 activePortRef.current = cur.port;
                 acquireWakeLock();
                 const csrf = (document.querySelector('meta[name="csrf-token"]') as any)?.content || '';
-                setBrowserLogStats({ active: true, count: 0, pv: null, decimalPoint: 0, lastReadAt: null, lastError: null, controllerId: cur.controllerId });
+                setBrowserLogStats({
+                    active: true,
+                    count: 0,
+                    pv: null,
+                    decimalPoint: 0,
+                    readHz: 0,
+                    baudRate: DEFAULT_BAUD,
+                    latestSample: null,
+                    lastReadAt: null,
+                    lastError: null,
+                    controllerId: cur.controllerId,
+                });
                 const stop = startBrowserLogging({
                     postUrl: route('tn.ingest-reading', cur.controllerId),
                     getConnection: () => {
                         const c = getSharedBrowserConnection();
                         return c ? { port: c.port, slave: c.slave } : null;
                     },
-                    intervalMs: 1000,
+                    readIntervalMs: 50,
+                    logIntervalMs: 1000,
+                    fullEveryNTicks: 20,
                     csrfToken: csrf,
-                    onTick: ({ count, pv, decimalPoint }) => {
+                    onTick: ({ count }) => {
                         // Hanya update stats — JANGAN setShared* di sini
                         // agar tidak memicu subscriber & melahirkan loop baru.
-                        setBrowserLogStats({ active: true, count, pv, decimalPoint, lastError: null, controllerId: cur.controllerId });
+                        setBrowserLogStats({ active: true, count, lastError: null, controllerId: cur.controllerId });
                     },
-                    onRead: () => {
-                        setBrowserLogStats({ lastReadAt: Date.now() });
+                    onRead: ({ sample, readHz }) => {
+                        setBrowserLogStats({
+                            active: true,
+                            pv: sample.pv,
+                            decimalPoint: sample.decimal_point ?? 0,
+                            readHz,
+                            baudRate: DEFAULT_BAUD,
+                            latestSample: sample,
+                            lastReadAt: Date.now(),
+                            controllerId: cur.controllerId,
+                        });
                     },
                     onError: (message) => {
                         setBrowserLogStats({ active: true, lastError: message, controllerId: cur.controllerId });

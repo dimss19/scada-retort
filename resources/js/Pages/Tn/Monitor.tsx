@@ -10,6 +10,8 @@ import {
 } from './retortTelemetry';
 import {
     getSharedBrowserConnection,
+    getBrowserLogStats,
+    subscribeBrowserLogStats,
     setRunStopViaBrowser,
     resetAlarmViaBrowser,
     modbusWriteSingleCoil,
@@ -99,6 +101,17 @@ export default function Monitor({ controller, latestReading: initialReading }: P
             }
         };
 
+        const hasFreshUsbLive = () => {
+            const st = getBrowserLogStats();
+            return (
+                st.active &&
+                st.controllerId === controller.id &&
+                st.latestSample !== null &&
+                st.lastReadAt !== null &&
+                Date.now() - st.lastReadAt <= 2500
+            );
+        };
+
         const loadReadings = async (replaceLatest = false, since?: string | null) => {
             try {
                 let url = route('tn.readings', controller.id) as string;
@@ -115,7 +128,7 @@ export default function Monitor({ controller, latestReading: initialReading }: P
                 setHistory(data);
                 const latest = data[data.length - 1];
 
-                if (latest) {
+                if (latest && (replaceLatest || !hasFreshUsbLive())) {
                     const timestamp = getReadingTimestamp(latest);
                     const timestampMs = timestampToMs(timestamp);
                     lastReadingTimestampRef.current = timestamp;
@@ -124,7 +137,7 @@ export default function Monitor({ controller, latestReading: initialReading }: P
                     setReading(latest);
                 }
             } catch {
-                if (isMounted) setIsLiveOnline(false);
+                if (isMounted && !hasFreshUsbLive()) setIsLiveOnline(false);
             }
         };
 
@@ -186,6 +199,25 @@ export default function Monitor({ controller, latestReading: initialReading }: P
             });
         });
 
+        let lastUsbReadAt: number | null = null;
+        const unsubscribeUsbLive = subscribeBrowserLogStats(() => {
+            if (!isMounted) return;
+            const st = getBrowserLogStats();
+            if (!st.active || st.controllerId !== controller.id || !st.latestSample || !st.lastReadAt) return;
+            if (st.lastReadAt === lastUsbReadAt) return;
+            lastUsbReadAt = st.lastReadAt;
+            const sample = st.latestSample;
+            const isoTs = new Date(st.lastReadAt).toISOString();
+            lastSeenAtRef.current = st.lastReadAt;
+            lastReadingTimestampRef.current = isoTs;
+            setIsLiveOnline(true);
+            setReading((prev: any) => ({
+                ...(prev ?? {}),
+                ...sample,
+                created_at: isoTs,
+            }));
+        });
+
         const refreshIntervalId = window.setInterval(() => {
             loadReadings();
         }, pollIntervalMs);
@@ -202,6 +234,7 @@ export default function Monitor({ controller, latestReading: initialReading }: P
 
         return () => {
             isMounted = false;
+            unsubscribeUsbLive();
             window.clearInterval(refreshIntervalId);
             window.clearInterval(processIntervalId);
             window.clearInterval(staleIntervalId);

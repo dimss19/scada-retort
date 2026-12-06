@@ -47,7 +47,7 @@ class DatabaseSeeder extends Seeder
                 'name' => $model.' Controller',
                 'control_model' => 'program',
                 'serial_port' => config('tn.serial_port', 'COM3'),
-                'baudrate' => config('tn.baudrate', 9600),
+                'baudrate' => config('tn.baudrate', 115200),
                 'parity' => config('tn.parity', 'N'),
                 'stopbits' => config('tn.stopbits', 2),
                 'communication' => 'RS485',

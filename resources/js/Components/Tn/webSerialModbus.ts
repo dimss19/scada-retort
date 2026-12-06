@@ -3,7 +3,7 @@
  *
  * Syarat: Chrome / Edge desktop, HTTPS atau localhost (web VPS https OK).
  * Cara kerja: navigator.serial.requestPort() menampilkan picker USB bawaan
- * Chrome, lalu frame Modbus RTU (9600 8-N-2) dikirim langsung dari browser.
+ * Chrome, lalu frame Modbus RTU (115200 8-N-2) dikirim langsung dari browser.
  *
  * Mendukung operasi yg dipakai SCADA ini:
  *  - test connection : FC04 read input register 1000 (PV)
@@ -17,7 +17,11 @@ export interface SerialSettings {
     parity?: 'none' | 'even' | 'odd';
 }
 
-const DEFAULT_BAUD = 9600;
+export const DEFAULT_BAUD = 115200;
+/** Jeda antar-frame Modbus RTU half-duplex (t3.5 @ 115200 bps = 1.75 ms; 4 ms aman untuk CH340/FTDI). */
+const INTER_FRAME_DELAY_MS = 4;
+/** Port yg baru dibuka / habis error perlu flush buffer OS sekali saja, bukan tiap tick 50 ms. */
+const portsNeedingFlush = new WeakSet<object>();
 
 export function isWebSerialSupported(): boolean {
     return typeof navigator !== 'undefined' && 'serial' in navigator;
@@ -143,6 +147,9 @@ export async function ensurePortOpen(port: any, baudRate = DEFAULT_BAUD, force =
     } catch {
         // abaikan — tidak semua adapter mendukung
     }
+    if (port && typeof port === 'object') {
+        portsNeedingFlush.add(port);
+    }
 }
 
 export async function closeSerialPort(port: any): Promise<void> {
@@ -226,7 +233,7 @@ function flatten(chunks: Uint8Array[]): Uint8Array {
     return out;
 }
 
-/** Buang byte basi di buffer OS (sisa sesi sebelumnya) agar respons pertama valid. */
+/** Buang byte basi di buffer OS (saat buka port / recovery error) agar frame berikutnya valid. */
 async function flushInput(port: any): Promise<void> {
     let reader: any = null;
     try {
@@ -238,7 +245,7 @@ async function flushInput(port: any): Promise<void> {
         for (;;) {
             let timer: any;
             const timeoutP = new Promise<any>((resolve) => {
-                timer = setTimeout(() => resolve({ __timeout: true }), 80);
+                timer = setTimeout(() => resolve({ __timeout: true }), 25);
             });
             let res: any;
             try {
@@ -285,13 +292,23 @@ async function transact(port: any, frame: Uint8Array, expectedLen: number, timeo
 
 async function transactOnce(port: any, frame: Uint8Array, expectedLen: number, timeoutMs: number): Promise<Uint8Array> {
     await ensurePortOpen(port);
-    // jeda antar-frame agar bus RS485 half-duplex stabil
-    await sleep(30);
-    await flushInput(port);
-    await writeFrame(port, frame);
-    const resp = await readExact(port, expectedLen, timeoutMs);
-    if (!checkCrc(resp)) throw new Error('CRC Modbus tidak valid — kemungkinan noise kabel / baudrate salah.');
-    return resp;
+    // Jeda minimal antar-frame agar bus RS485 half-duplex stabil tanpa memblokir 20 Hz.
+    await sleep(INTER_FRAME_DELAY_MS);
+    if (port && typeof port === 'object' && portsNeedingFlush.has(port)) {
+        await flushInput(port);
+        portsNeedingFlush.delete(port);
+    }
+    try {
+        await writeFrame(port, frame);
+        const resp = await readExact(port, expectedLen, timeoutMs);
+        if (!checkCrc(resp)) throw new Error('CRC Modbus tidak valid — kemungkinan noise kabel / baudrate salah.');
+        return resp;
+    } catch (e) {
+        if (port && typeof port === 'object') {
+            portsNeedingFlush.add(port);
+        }
+        throw e;
+    }
 }
 
 /** Konversi register 16-bit unsigned ke INT16 bertanda (04_Input_Register.md). */
@@ -626,16 +643,21 @@ export interface BrowserLoggerOptions {
     /** Contoh: route('tn.ingest-reading', controllerId) */
     postUrl: string;
     getConnection: () => { port: any; slave: number } | null;
+    /** Alias lama untuk logIntervalMs (interval pencatatan ke VPS, default 1000ms = 1 data/detik). */
     intervalMs?: number;
-    /** Tiap berapa tick baca penuh 27 register (default tiap 5 tick). */
+    /** Interval pembacaan serial dari TN Autonics (default 50ms = 20 data/detik). */
+    readIntervalMs?: number;
+    /** Interval pencatatan data terbaru ke VPS (default 1000ms = 1 data/detik). */
+    logIntervalMs?: number;
+    /** Tiap berapa tick baca penuh 27 register (default tiap 20 tick ≈ 1 detik). */
     fullEveryNTicks?: number;
-    /** Timeout baca cepat/full Modbus — fail fast agar jadwal 1 detik terjaga. */
+    /** Timeout baca cepat/full Modbus — fail fast agar jadwal 20 Hz terjaga. */
     fastTimeoutMs?: number;
     fullTimeoutMs?: number;
     csrfToken?: string;
     onTick?: (info: { count: number; pv: number; decimalPoint: number }) => void;
-    /** Dipanggil setiap baca serial BERHASIL (sebelum upload) — untuk status kesehatan. */
-    onRead?: () => void;
+    /** Dipanggil setiap baca serial BERHASIL (sebelum upload) — membawa data terbaru & laju baca aktual (Hz). */
+    onRead?: (info: { sample: TnFast & Partial<TnTelemetry>; readHz: number }) => void;
     onError?: (message: string, consecutiveFailures: number) => void;
 }
 
@@ -659,23 +681,34 @@ function postWithTimeout(url: string, body: unknown, csrfToken: string | undefin
 }
 
 /**
- * Loop baca tiap `intervalMs` (default 1000ms):
- *  - baca RINGAN (8 register, timeout pendek) tiap tick untuk display;
- *  - baca PENUH (27 register) tiap N tick untuk history;
- *  - upload jalan di antre FIFO terpisah — jaringan lambat/putus TIDAK
- *    menunda jadwal baca berikutnya (urutan terjaga, retry 3x);
- *  - setelah 3 gagal beruntun, port ditutup + dibuka ulang otomatis.
+ * Loop pembacaan USB berkecepatan tinggi + pencatatan terpisah ke VPS:
+ *  - Baca USB tiap `readIntervalMs` (default 50ms = 20 data/detik) untuk live display;
+ *    baca RINGAN (8 register) tiap tick, baca PENUH (27 register) tiap N tick (~1 detik).
+ *  - Catat ke VPS tiap `logIntervalMs` (default 1000ms = 1 data/detik) dengan mengambil
+ *    DATA TERBARU yang berhasil dibaca dalam detik tersebut.
+ *  - Upload jalan di antre FIFO terpisah — jaringan lambat/putus TIDAK menunda pembacaan USB.
+ *  - Setelah 3 gagal beruntun, port ditutup + dibuka ulang otomatis.
  * Kembalikan fungsi stop().
  */
 export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
-    const intervalMs = options.intervalMs ?? 1000;
-    const fullEvery = Math.max(1, options.fullEveryNTicks ?? 5);
-    const fastTimeout = options.fastTimeoutMs ?? 600;
-    const fullTimeout = options.fullTimeoutMs ?? 1500;
+    const readIntervalMs = Math.max(20, options.readIntervalMs ?? 50);
+    const logIntervalMs = Math.max(100, options.logIntervalMs ?? options.intervalMs ?? 1000);
+    const fullEvery = Math.max(1, options.fullEveryNTicks ?? Math.max(1, Math.round(logIntervalMs / readIntervalMs)));
+    const fastTimeout = options.fastTimeoutMs ?? 300;
+    const fullTimeout = options.fullTimeoutMs ?? 800;
     let stopped = false;
-    let count = 0; // data yg berhasil terkirim
+    let count = 0; // data yg berhasil terkirim ke VPS
     let tick = 0;
     let failures = 0;
+    let readTimer: any = null;
+    let logTimer: any = null;
+
+    // Buffer data terbaru (mode "ambil data terbaru" untuk pencatatan 1 data/detik)
+    let latestFullMeta: Partial<TnTelemetry> = {};
+    let latestSample: (TnFast & Partial<TnTelemetry>) | null = null;
+    let hasPendingSample = false;
+    let firstLogged = false;
+    const readTimestamps: number[] = [];
 
     // --- Antre upload FIFO (terpisah dari jadwal baca) ---
     const outbox: Array<{ body: unknown; tries: number }> = [];
@@ -724,6 +757,12 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
         pump();
     };
 
+    const flushLatestToLog = () => {
+        if (stopped || !hasPendingSample || !latestSample) return;
+        hasPendingSample = false;
+        enqueue({ ...latestSample });
+    };
+
     const loop = async () => {
         if (stopped) return;
         const startedAt = Date.now();
@@ -734,14 +773,44 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
                 options.onError?.('USB tidak terhubung — logging menunggu koneksi.', failures);
             } else {
                 tick++;
-                // Baca penuh di tick pertama + tiap N tick agar alarm/pattern/step/time selalu terisi
+                // Baca penuh di tick pertama + tiap ~1 detik agar alarm/pattern/step/time selalu segar
                 const isFull = tick === 1 || tick % fullEvery === 0;
                 const body = isFull
                     ? await readTnTelemetry(conn.port, conn.slave, fullTimeout)
                     : await readTnFast(conn.port, conn.slave, fastTimeout);
                 failures = 0;
-                options.onRead?.();
-                enqueue(body);
+
+                if (isFull) {
+                    const full = body as TnTelemetry;
+                    latestFullMeta = {
+                        alarm_bits: full.alarm_bits,
+                        event_bits: full.event_bits,
+                        ct1_current: full.ct1_current,
+                        ct2_current: full.ct2_current,
+                        pattern_current: full.pattern_current,
+                        step_current: full.step_current,
+                        process_time: full.process_time,
+                        rest_time: full.rest_time,
+                    };
+                    latestSample = { ...full };
+                } else {
+                    latestSample = { ...latestFullMeta, ...body };
+                }
+                hasPendingSample = true;
+
+                const now = Date.now();
+                readTimestamps.push(now);
+                while (readTimestamps.length > 0 && now - readTimestamps[0] > 1000) {
+                    readTimestamps.shift();
+                }
+
+                options.onRead?.({ sample: { ...latestSample }, readHz: readTimestamps.length });
+
+                // Catat langsung pembacaan pertama agar data awal langsung muncul tanpa menunggu 1 detik penuh.
+                if (!firstLogged) {
+                    firstLogged = true;
+                    flushLatestToLog();
+                }
             }
         } catch (e: any) {
             failures++;
@@ -762,14 +831,23 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
         } finally {
             if (!stopped) {
                 const elapsed = Date.now() - startedAt;
-                setTimeout(loop, Math.max(0, intervalMs - elapsed));
+                readTimer = setTimeout(loop, Math.max(0, readIntervalMs - elapsed));
             }
         }
     };
 
-    setTimeout(loop, 0);
+    logTimer = setInterval(flushLatestToLog, logIntervalMs);
+    readTimer = setTimeout(loop, 0);
     return () => {
         stopped = true;
+        if (readTimer !== null) {
+            clearTimeout(readTimer);
+            readTimer = null;
+        }
+        if (logTimer !== null) {
+            clearInterval(logTimer);
+            logTimer = null;
+        }
         if (retryTimer !== null) {
             clearTimeout(retryTimer);
             retryTimer = null;
@@ -835,13 +913,30 @@ export interface BrowserLogStats {
     pv: number | null;
     /** Decimal point aktif (301002: 0..3). */
     decimalPoint: number;
+    /** Kecepatan baca serial aktual (jumlah pembacaan sukses dalam 1 detik terakhir). */
+    readHz: number;
+    /** Baudrate serial aktif (default 115200 bps). */
+    baudRate: number;
+    /** Data pembacaan USB terbaru (diperbarui ~20 Hz untuk live display monitor). */
+    latestSample: (TnFast & Partial<TnTelemetry>) | null;
     /** Waktu baca serial terakhir yg BERHASIL (ms epoch). null = belum pernah. */
     lastReadAt: number | null;
     lastError: string | null;
     controllerId: number | null;
 }
 
-let logStats: BrowserLogStats = { active: false, count: 0, pv: null, decimalPoint: 0, lastReadAt: null, lastError: null, controllerId: null };
+let logStats: BrowserLogStats = {
+    active: false,
+    count: 0,
+    pv: null,
+    decimalPoint: 0,
+    readHz: 0,
+    baudRate: DEFAULT_BAUD,
+    latestSample: null,
+    lastReadAt: null,
+    lastError: null,
+    controllerId: null,
+};
 const logStatsListeners = new Set<() => void>();
 
 export function getBrowserLogStats(): BrowserLogStats {
