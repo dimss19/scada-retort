@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\TnController;
 use App\Models\TnReading;
+use App\Services\TnGapInterpolator;
 use App\Services\TnHistoryTracker;
 use App\Services\TnModbusService;
 use Illuminate\Http\Request;
@@ -209,8 +210,9 @@ class TnMonitorController extends Controller
         $autoManual = array_key_exists('auto_manual', $validated) ? $normMode($validated['auto_manual']) : false;
 
         $prev = $tn->readings()->latest('id')->first();
+        $now = now();
 
-        $reading = TnReading::create([
+        $nextAttributes = [
             'tn_controller_id' => $tn->id,
             'pv' => $validated['pv'],
             'decimal_point' => array_key_exists('decimal_point', $validated) && $validated['decimal_point'] !== null
@@ -234,8 +236,13 @@ class TnMonitorController extends Controller
             'step_current' => array_key_exists('step_current', $validated) ? (int) $validated['step_current'] : (int) ($prev->step_current ?? 0),
             'process_time' => array_key_exists('process_time', $validated) ? (int) $validated['process_time'] : (int) ($prev->process_time ?? 0),
             'rest_time' => array_key_exists('rest_time', $validated) ? (int) $validated['rest_time'] : (int) ($prev->rest_time ?? 0),
-            'created_at' => now(),
-        ]);
+            'created_at' => $now,
+        ];
+
+        // Jika data sempat terputus 1–3 detik (dan tidak sedang alarm), isi celah dengan interpolasi linear
+        $interpolated = TnGapInterpolator::fillGapIfNeeded($prev, $nextAttributes, $now);
+
+        $reading = TnReading::create($nextAttributes);
 
         $tn->update([
             'is_online' => true,
@@ -258,6 +265,10 @@ class TnMonitorController extends Controller
             \Illuminate\Support\Facades\Log::debug('TnDataReceived broadcast skipped: ' . $e->getMessage());
         }
 
-        return response()->json(['success' => true, 'reading_id' => $reading->id]);
+        return response()->json([
+            'success' => true,
+            'reading_id' => $reading->id,
+            'interpolated_count' => count($interpolated),
+        ]);
     }
 }

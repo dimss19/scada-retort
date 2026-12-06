@@ -9,6 +9,7 @@ import {
     connectAndEnsureMaxBaud,
     crc16Modbus,
     ensurePortOpen,
+    selectMatchingUsbPorts,
     startBrowserLogging,
 } from './webSerialModbus';
 
@@ -247,5 +248,50 @@ describe('webSerialModbus 115200 bps, auto-upgrade & 20 Hz read / 1 Hz latest lo
         expect(postedBodies[1].pattern_current).toBe(2);
         expect(postedBodies[1].step_current).toBe(3);
         expect(postedBodies[1].rest_time).toBe(345);
+    });
+
+    it('matches only the same USB adapter (VID/PID) when auto-reconnecting after disconnect', () => {
+        const otherUsb = { getInfo: () => ({ usbVendorId: 0x0403, usbProductId: 0x6001 }) };
+        const sameUsbA = { getInfo: () => ({ usbVendorId: 0x1a86, usbProductId: 0x7523 }) };
+        const sameUsbB = { getInfo: () => ({ usbVendorId: 0x1a86, usbProductId: 0x7523 }) };
+
+        const matched = selectMatchingUsbPorts([otherUsb, sameUsbA, sameUsbB], {
+            usbVendorId: 0x1a86,
+            usbProductId: 0x7523,
+            portIndex: 2,
+        });
+
+        expect(matched).toHaveLength(2);
+        expect(matched[0]).toBe(sameUsbB); // prioritizes previous index
+        expect(matched[1]).toBe(sameUsbA);
+        expect(matched).not.toContain(otherUsb);
+    });
+
+    it('triggers onLost when bumped USB port fails with transport errors', async () => {
+        const deadPort: any = {
+            readable: null,
+            writable: null,
+            async open() {
+                throw new Error('NetworkError: The device has been lost.');
+            },
+            async close() {},
+            async setSignals() {},
+        };
+
+        let lostReason: string | null = null;
+        const stop = startBrowserLogging({
+            postUrl: '/tn/1/ingest-reading',
+            getConnection: () => ({ port: deadPort, slave: 1 }),
+            readIntervalMs: 20,
+            logIntervalMs: 200,
+            onLost: (reason) => {
+                lostReason = reason;
+            },
+        });
+
+        await new Promise((r) => setTimeout(r, 150));
+        stop();
+
+        expect(lostReason).toContain('device has been lost');
     });
 });

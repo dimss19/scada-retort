@@ -6,6 +6,7 @@ use Illuminate\Console\Command;
 use App\Models\TnController;
 use App\Models\TnReading;
 use App\Services\TnModbusService;
+use App\Services\TnGapInterpolator;
 use App\Services\TnHistoryTracker;
 use App\Services\TnRegisterMap;
 use App\Events\TnDataReceived;
@@ -78,7 +79,9 @@ class PollTnControllers extends Command
                         // INT16 signed decode (04_Input_Register.md): nilai negatif & LLLL (-30000)
                         $toInt16 = static fn (int $v): int => $v >= 32768 ? $v - 65536 : $v;
 
-                        $reading = TnReading::create([
+                        $prev = $controller->readings()->latest('id')->first();
+                        $now = Carbon::now();
+                        $nextAttributes = [
                             'tn_controller_id' => $controller->id,
                             'pv' => $toInt16((int) $data[0]),
                             'decimal_point' => $data[1],
@@ -98,8 +101,12 @@ class PollTnControllers extends Command
                             'step_current' => $data[20],
                             'process_time' => $data[21],
                             'rest_time' => $data[23],
-                            'created_at' => Carbon::now(),
-                        ]);
+                            'created_at' => $now,
+                        ];
+
+                        TnGapInterpolator::fillGapIfNeeded($prev, $nextAttributes, $now);
+
+                        $reading = TnReading::create($nextAttributes);
 
                         // Backend History Tracking (dibagi dgn ingest browser)
                         TnHistoryTracker::track($controller, $data[4] ?? 0);

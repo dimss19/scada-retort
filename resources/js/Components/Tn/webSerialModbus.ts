@@ -112,6 +112,56 @@ export function describeSerialPort(port: any, index: number): string {
     }
 }
 
+export interface PortUsbIdentity {
+    usbVendorId?: number;
+    usbProductId?: number;
+    portIndex?: number;
+}
+
+export function getPortUsbIds(port: any): { usbVendorId?: number; usbProductId?: number } {
+    try {
+        const info = port?.getInfo?.() ?? {};
+        return {
+            ...(info.usbVendorId !== undefined ? { usbVendorId: info.usbVendorId } : {}),
+            ...(info.usbProductId !== undefined ? { usbProductId: info.usbProductId } : {}),
+        };
+    } catch {
+        return {};
+    }
+}
+
+/**
+ * Saring & urutkan daftar granted ports agar HANYA menyambung ulang ke USB yang sama:
+ *  - Jika usbVendorId & usbProductId diketahui, hanya ambil port dengan VID/PID identik
+ *    (utamakan portIndex yang sama jika ada beberapa adapter identik).
+ *  - Jika adapter tidak melaporkan VID/PID, fallback ke portIndex yang sama.
+ */
+export function selectMatchingUsbPorts(ports: any[], target: PortUsbIdentity): any[] {
+    if (!ports.length) return [];
+    const hasVidPid = target.usbVendorId !== undefined && target.usbProductId !== undefined;
+    if (hasVidPid) {
+        const matching = ports
+            .map((port, idx) => ({ port, idx, ids: getPortUsbIds(port) }))
+            .filter(
+                ({ ids }) =>
+                    ids.usbVendorId === target.usbVendorId &&
+                    ids.usbProductId === target.usbProductId,
+            );
+        if (target.portIndex !== undefined) {
+            matching.sort((a, b) => {
+                if (a.idx === target.portIndex) return -1;
+                if (b.idx === target.portIndex) return 1;
+                return a.idx - b.idx;
+            });
+        }
+        return matching.map((m) => m.port);
+    }
+    if (target.portIndex !== undefined && ports[target.portIndex]) {
+        return [ports[target.portIndex]];
+    }
+    return ports;
+}
+
 export async function getGrantedPorts(): Promise<any[]> {
     if (!isWebSerialSupported()) return [];
     try {
@@ -828,6 +878,8 @@ export interface BrowserLoggerOptions {
     /** Dipanggil setiap baca serial BERHASIL (sebelum upload) — membawa data terbaru & laju baca aktual (Hz). */
     onRead?: (info: { sample: TnFast & Partial<TnTelemetry>; readHz: number }) => void;
     onError?: (message: string, consecutiveFailures: number) => void;
+    /** Dipanggil ketika handle port tampak mati/tersenggol sehingga host perlu auto-reconnect ke USB yg sama. */
+    onLost?: (reason: string) => void;
 }
 
 function postWithTimeout(url: string, body: unknown, csrfToken: string | undefined, ms: number): Promise<void> {
@@ -866,6 +918,7 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
     const fastTimeout = options.fastTimeoutMs ?? 300;
     const fullTimeout = options.fullTimeoutMs ?? 800;
     let stopped = false;
+    let lostTriggered = false;
     let count = 0; // data yg berhasil terkirim ke VPS
     let tick = 0;
     let failures = 0;
@@ -983,9 +1036,11 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
             }
         } catch (e: any) {
             failures++;
-            options.onError?.(e?.message || String(e), failures);
-            // Auto-reopen: 3 gagal beruntun → tutup + buka ulang port.
-            if (failures === 3) {
+            const errMsg = e?.message || String(e);
+            options.onError?.(errMsg, failures);
+            const transportDead = isTransportError(e);
+            // Auto-reopen: 3 gagal beruntun (atau langsung pada error transport) -> tutup + buka ulang port.
+            if (failures === 3 || (transportDead && failures === 2)) {
                 try {
                     const conn = options.getConnection();
                     if (conn) {
@@ -995,11 +1050,20 @@ export function startBrowserLogging(options: BrowserLoggerOptions): () => void {
                         options.onError?.('Port USB dibuka ulang otomatis.', failures);
                     }
                 } catch {
-                    // biarkan tick berikutnya mencoba lagi
+                    // Handle port lama sudah mati karena tersenggol -> serahkan ke host untuk re-scan USB yg sama
+                    if (!lostTriggered) {
+                        lostTriggered = true;
+                        options.onLost?.(errMsg);
+                    }
+                }
+            } else if (failures >= 5 || (transportDead && failures >= 3)) {
+                if (!lostTriggered) {
+                    lostTriggered = true;
+                    options.onLost?.(errMsg);
                 }
             }
         } finally {
-            if (!stopped) {
+            if (!stopped && !lostTriggered) {
                 const elapsed = Date.now() - startedAt;
                 readTimer = setTimeout(loop, Math.max(0, readIntervalMs - elapsed));
             }
@@ -1046,20 +1110,47 @@ export interface SharedBrowserConnection {
     slave: number;
     pv: number | null;
     baudRate?: number;
+    usbVendorId?: number;
+    usbProductId?: number;
+    portIndex?: number;
     connectedAt: number;
     /** Controller yg sedang dilayani — logger tetap setor ke sini walau pindah halaman. */
     controllerId: number;
 }
 
 let shared: SharedBrowserConnection | null = null;
+let manualDisconnect = false;
 const sharedListeners = new Set<() => void>();
 
 export function getSharedBrowserConnection(): SharedBrowserConnection | null {
     return shared;
 }
 
+export function isManualUsbDisconnect(): boolean {
+    return manualDisconnect;
+}
+
 export function setSharedBrowserConnection(c: SharedBrowserConnection | null): void {
+    if (c) manualDisconnect = false;
     shared = c;
+    sharedListeners.forEach((fn) => {
+        try {
+            fn();
+        } catch {
+            // abaikan
+        }
+    });
+}
+
+/** Putus koneksi secara sengaja oleh user (tombol Putus): matikan auto-reconnect dan hapus sesi tersimpan. */
+export async function disconnectSharedBrowserConnection(): Promise<void> {
+    manualDisconnect = true;
+    const prev = shared;
+    saveUsbSession(null);
+    shared = null;
+    if (prev?.port) {
+        await closeSerialPort(prev.port).catch(() => undefined);
+    }
     sharedListeners.forEach((fn) => {
         try {
             fn();
@@ -1079,6 +1170,8 @@ export function subscribeSharedBrowserConnection(fn: () => void): () => void {
 // ---------- Status logging (ditulis host logger, dibaca bar/monitor) ----------
 export interface BrowserLogStats {
     active: boolean;
+    /** True saat USB tersenggol/terputus dan host sedang menyambung ulang otomatis ke USB yg sama. */
+    reconnecting: boolean;
     count: number;
     /** PV mentah (INT16 raw register). Diskalakan dengan decimalPoint. */
     pv: number | null;
@@ -1098,6 +1191,7 @@ export interface BrowserLogStats {
 
 let logStats: BrowserLogStats = {
     active: false,
+    reconnecting: false,
     count: 0,
     pv: null,
     decimalPoint: 0,
@@ -1139,6 +1233,8 @@ export interface UsbSession {
     slave: number;
     label: string;
     portIndex: number;
+    usbVendorId?: number;
+    usbProductId?: number;
 }
 
 /** Ingat pilihan USB agar bisa tersambung lagi otomatis setelah refresh/pindah halaman. */

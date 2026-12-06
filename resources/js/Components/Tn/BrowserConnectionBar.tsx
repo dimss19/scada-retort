@@ -4,9 +4,10 @@ import {
     isWebSerialSupported,
     requestSerialPort,
     getGrantedPorts,
+    getPortUsbIds,
     describeSerialPort,
     ensurePortOpen,
-    closeSerialPort,
+    disconnectSharedBrowserConnection,
     testModbusConnection,
     connectAndEnsureMaxBaud,
     getSharedBrowserConnection,
@@ -23,7 +24,7 @@ interface Props {
     slaveId: number;
 }
 
-type Health = 'idle' | 'live' | 'stale' | 'other';
+type Health = 'idle' | 'live' | 'reconnecting' | 'stale' | 'other';
 
 /**
  * Bar koneksi USB (Web Serial) — tema gelap + aksen kuning khas sistem.
@@ -55,15 +56,18 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
     }, []);
 
     const logging = stats.active && stats.controllerId === controllerId;
+    const isReconnecting = stats.reconnecting && stats.controllerId === controllerId;
     const freshRead = stats.lastReadAt !== null && Date.now() - stats.lastReadAt < 4000;
 
-    const health: Health = !shared
-        ? 'idle'
-        : shared.controllerId !== controllerId
-          ? 'other'
-          : logging && freshRead
-            ? 'live'
-            : 'stale';
+    const health: Health = isReconnecting
+        ? 'reconnecting'
+        : !shared
+          ? 'idle'
+          : shared.controllerId !== controllerId
+            ? 'other'
+            : logging && freshRead
+              ? 'live'
+              : 'stale';
 
     const note = (text: string, ok: boolean) => {
         setMsg(text);
@@ -90,6 +94,7 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
             const slaves = [slaveId, 1, 2, 3].filter((v, i, a) => a.indexOf(v) === i);
             try {
                 const res = await connectAndEnsureMaxBaud(port, slaves, (status) => note(status, true));
+                const ids = getPortUsbIds(port);
                 const label = `${describeSerialPort(port, idx >= 0 ? idx : 0)} (slave ${res.slave})`;
                 setSharedBrowserConnection({
                     port,
@@ -97,6 +102,9 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                     slave: res.slave,
                     pv: res.pv,
                     baudRate: res.baudRate,
+                    usbVendorId: ids.usbVendorId,
+                    usbProductId: ids.usbProductId,
+                    portIndex: idx >= 0 ? idx : 0,
                     connectedAt: Date.now(),
                     controllerId,
                 });
@@ -142,13 +150,8 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
     };
 
     const handleDisconnect = async () => {
-        if (shared) {
-            try {
-                await closeSerialPort(shared.port);
-            } catch {
-                // abaikan
-            }
-            setSharedBrowserConnection(null);
+        if (shared || isReconnecting) {
+            await disconnectSharedBrowserConnection();
             note('USB diputus.', true);
         }
     };
@@ -164,18 +167,21 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
     const badge = {
         idle: 'bg-slate-100 text-slate-500 border-slate-200',
         live: 'bg-emerald-50 text-emerald-700 border-emerald-300',
+        reconnecting: 'bg-amber-50 text-amber-700 border-amber-300',
         stale: 'bg-rose-50 text-rose-700 border-rose-200',
         other: 'bg-amber-50 text-amber-700 border-amber-300',
     }[health];
     const dot = {
         idle: 'bg-slate-400',
         live: 'bg-emerald-500 animate-pulse',
+        reconnecting: 'bg-amber-500 animate-ping',
         stale: 'bg-rose-500',
         other: 'bg-amber-500',
     }[health];
     const badgeText = {
         idle: 'USB BELUM TERHUBUNG',
         live: 'USB TERHUBUNG',
+        reconnecting: 'MENYAMBUNG ULANG USB...',
         stale: 'USB TERPUTUS',
         other: 'USB MILIK CONTROLLER LAIN',
     }[health];
@@ -193,6 +199,11 @@ export default function BrowserConnectionBar({ controllerId, slaveId }: Props) {
                         {health === 'live' && (
                             <span className="ml-2 text-emerald-700">
                                 ● BACA {stats.readHz} Hz · LOG {stats.count} data (1 detik) · {stats.baudRate} bps
+                            </span>
+                        )}
+                        {health === 'reconnecting' && (
+                            <span className="ml-2 text-amber-700">
+                                ◌ USB tersenggol/terputus — menyambung ulang otomatis ke USB yang sama...
                             </span>
                         )}
                         {health === 'stale' && (
