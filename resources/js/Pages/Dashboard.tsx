@@ -31,8 +31,14 @@ export default function Dashboard({ auth, tnCount, tnOnline, controllers = [], e
         let active = true;
         const checkStatus = async () => {
             try {
-                const res = await fetch('/esp/status');
-                if (res.ok && active) {
+                const res = await fetch('/esp/status', {
+                    headers: {
+                        Accept: 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                });
+                const ct = res.headers.get('content-type') || '';
+                if (res.ok && ct.includes('application/json') && active) {
                     const data = await res.json();
                     setIsEspOnline(Boolean(data.is_online));
                     setCurrentEspIp(data.ip || null);

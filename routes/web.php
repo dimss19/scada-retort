@@ -32,7 +32,10 @@ Route::get('/dashboard', function (\Illuminate\Http\Request $request) {
 })->middleware(['auth', 'verified'])->name('dashboard');
 
 Route::middleware('auth')->group(function () {
-    Route::get('/esp/status', function () {
+    Route::get('/esp/status', function (\Illuminate\Http\Request $request) {
+        if ($request->header('X-Inertia')) {
+            return redirect()->route('dashboard');
+        }
         $selectedCode = 'RT-001';
         $lastSeen = \Illuminate\Support\Facades\Cache::get("device.{$selectedCode}.last_seen");
         $isOnline = $lastSeen && (now()->timestamp - $lastSeen < 10);

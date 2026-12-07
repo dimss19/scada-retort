@@ -33,6 +33,12 @@ class AuthenticatedSessionController extends Controller
 
         $request->session()->regenerate();
 
+        // Jangan pernah redirect login Inertia ke endpoint JSON/SSE/polling (mis. /esp/status, /readings, dll.)
+        $intended = (string) $request->session()->get('url.intended', '');
+        if ($intended !== '' && preg_match('#/(esp/(status|live|stream)|tn/\d+/(readings|active-history|port/|ingest-reading)|recipes/\d+/device-payload|api/|system-mode)(\?|$)#i', $intended)) {
+            $request->session()->forget('url.intended');
+        }
+
         return redirect()->intended(route('dashboard', absolute: false));
     }
 

@@ -187,4 +187,30 @@ class DatasheetComplianceTest extends TestCase
         $this->post('/system-mode', ['mode' => 'tn'])->assertRedirect('/login');
         $this->get('/test-lock')->assertNotFound();
     }
+
+    public function test_login_does_not_redirect_inertia_to_json_esp_status_endpoint(): void
+    {
+        $user = User::factory()->create();
+
+        // Simulasikan background fetch /esp/status saat sesi habis -> mengisi url.intended = /esp/status
+        $this->get('/esp/status')->assertRedirect('/login');
+
+        // Login via Inertia harus mengarah ke /dashboard, bukan /esp/status
+        $response = $this->post('/login', [
+            'email' => $user->email,
+            'password' => 'password',
+        ]);
+
+        $response->assertRedirect('/dashboard');
+
+        // Jika request X-Inertia entah bagaimana menghantam /esp/status, redirect ke /dashboard (bukan plain JSON)
+        $version = (string) app(\App\Http\Middleware\HandleInertiaRequests::class)->version(request());
+        $this->actingAs($user)
+            ->withHeaders([
+                'X-Inertia' => 'true',
+                'X-Inertia-Version' => $version,
+            ])
+            ->get('/esp/status')
+            ->assertRedirect(route('dashboard'));
+    }
 }
