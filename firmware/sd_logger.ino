@@ -19,13 +19,16 @@ extern bool sdLock(uint32_t ms);
 extern void sdUnlock();
 extern float mvSimEffectivePercent();
 extern const char* phaseName(RetortPhase p);
+extern void forwardNotifyNewReady();
 
 #define SD_LOG_DIR "/retort"
-#define CSV_RING_N     300
-#define CSV_LINE_MAX   96
+#define CSV_RING_N        120    // 2 menit buffer @ 1 Hz (~11.5 KB SRAM, hemat ~17 KB)
+#define CSV_LINE_MAX      96
+#define SD_FLUSH_EVERY_N  5      // flush FAT tiap 5 detik (hemat 80% write FAT & kurangi latensi)
 
 static File logFile;
 static char logPath[48] = {0};
+static uint8_t gLinesSinceFlush = 0;
 
 // Ring buffer baris log — jaring bila SD sesaat sibuk (anti-drop saat logging).
 static char gRing[CSV_RING_N][CSV_LINE_MAX];
@@ -68,12 +71,17 @@ static bool ringWriteLine(const char* line) {
 }
 
 static void ringFlush() {
+  bool wroteAny = false;
   while (gRingCount > 0 && logFile) {
     if (!ringWriteLine(gRing[gRingHead])) break;
-    logFile.flush();
+    wroteAny = true;
     gRingHead = (uint16_t)((gRingHead + 1) % CSV_RING_N);
     gRingCount--;
     gRingDepth = gRingCount;
+  }
+  if (wroteAny && logFile) {
+    logFile.flush();
+    gLinesSinceFlush = 0;
   }
 }
 
@@ -151,6 +159,7 @@ void sdServiceLog() {
     gLogStartReq = false;
     ringReset();
     gCsvDropped = 0;
+    gLinesSinceFlush = 0;
     if (logFile) { logFile.flush(); logFile.close(); }
     openNewLog();
   }
@@ -160,6 +169,7 @@ void sdServiceLog() {
       ringFlush();
       logFile.flush();
       logFile.close();
+      gLinesSinceFlush = 0;
       Serial.printf("[SD] Log closed: %s\n", logPath);
       char readyPath[72];
       snprintf(readyPath, sizeof(readyPath), "%s.ready", logPath);
@@ -167,6 +177,7 @@ void sdServiceLog() {
       if (marker) {
         marker.print(F("ready"));
         marker.close();
+        forwardNotifyNewReady();
         Serial.printf("[SD] CSV queued: %s\n", readyPath);
       } else {
         Serial.printf("[SD] Gagal membuat marker upload: %s\n", readyPath);
@@ -178,8 +189,9 @@ void sdServiceLog() {
     ringFlush();
     if (!ringWriteLine(line)) {
       ringPush(line);
-    } else {
+    } else if (++gLinesSinceFlush >= SD_FLUSH_EVERY_N) {
       logFile.flush();
+      gLinesSinceFlush = 0;
     }
   }
 

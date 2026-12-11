@@ -13,12 +13,11 @@ extern Preferences prefs;
 #define K_HEAT_RATE   "heat_rate"
 #define K_COOL_RATE   "cool_rate"
 #define K_MACHINE_ID  "machine_id"
-#define K_PASS_HASH   "pass_hash"
 #define K_WDT_PENDING "wdt_pend"
 
-// Default password hash: SHA256("retort123")
-static const char DEFAULT_PASS_HASH[] =
-  "e5b1fc40362a7df203a27e457de2ec78792b8990f10a2afaeb0976b7996c8516";
+// Serial Number unik perangkat (format: rt-MMYY-NNN, bulan & tahun pembuatan).
+// Dipakai untuk akses sederhana Captive Portal (tanpa username & password).
+#define DEVICE_SERIAL_NUMBER "rt-1226-001"
 
 // ============================================================
 //  MQTT broker, port, credentials & topics — SET MANUAL DI SINI sebelum flash.
@@ -59,16 +58,12 @@ void loadConfig() {
   if (cfg.machineId[0] == '\0')
     strncpy(cfg.machineId, "RT-001", sizeof(cfg.machineId) - 1);
 
-  prefs.getString(K_PASS_HASH, cfg.passHash, sizeof(cfg.passHash));
-  if (cfg.passHash[0] == '\0')
-    strncpy(cfg.passHash, DEFAULT_PASS_HASH, sizeof(cfg.passHash) - 1);
-
   prefs.end();
 
   loadPatternSteps(gPatternSteps, 20);
 
-  Serial.printf("[CFG] Machine=%s  SSID=%s  MQTT=%s:%d\n",
-                cfg.machineId, cfg.wifiSSID, cfg.mqttBroker, cfg.mqttPort);
+  Serial.printf("[CFG] SN=%s  Machine=%s  SSID=%s  MQTT=%s:%d\n",
+                DEVICE_SERIAL_NUMBER, cfg.machineId, cfg.wifiSSID, cfg.mqttBroker, cfg.mqttPort);
 }
 
 void saveConfig() {
@@ -80,7 +75,6 @@ void saveConfig() {
   prefs.putFloat(K_HEAT_RATE,  cfg.heatingRate);
   prefs.putFloat(K_COOL_RATE,  cfg.coolingRate);
   prefs.putString(K_MACHINE_ID, cfg.machineId);
-  prefs.putString(K_PASS_HASH, cfg.passHash);
   prefs.end();
   Serial.println(F("[CFG] Saved."));
 }

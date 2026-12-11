@@ -23,7 +23,6 @@ struct AppConfig {
   float heatingRate;
   float coolingRate;
   char machineId[33];
-  char passHash[65];
 };
 
 enum RetortPhase : uint8_t {

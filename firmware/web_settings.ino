@@ -1,10 +1,13 @@
 // ============================================================
-//  web_settings.ino  –  Settings page
-//  Lightweight HTML
+//  web_settings.ino  –  Settings page (tanpa ubah password,
+//  deferred restart agar aman di AsyncWebServer)
 // ============================================================
 
 extern AppConfig      cfg;
 extern AsyncWebServer server;
+
+void touchPortalActivity();
+void requestDeferredRestart(unsigned long delayMs);
 
 static const char SET_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html><html><head>
@@ -23,6 +26,7 @@ h3{color:#2563eb;margin:16px 0 6px;font-size:15px}
 label{display:block;color:#666;font-size:13px;margin-top:8px}
 input{width:100%;padding:11px;border:1px solid #ccc;border-radius:4px;
 margin-top:2px;font-size:16px}
+input[readonly]{background:#e5e7eb;color:#4b5563}
 button{padding:12px 24px;background:#2563eb;color:#fff;border:none;
 border-radius:4px;cursor:pointer;margin-top:16px;font-size:15px;width:100%}
 .msg{margin-top:10px;padding:8px;border-radius:4px;font-size:13px;display:none}
@@ -38,6 +42,7 @@ nav a{flex:1 1 auto;text-align:center;padding:10px 4px;font-size:13px}
 <a href="/dashboard">Dashboard</a>
 <a href="/settings" class="a">Settings</a>
 <a href="/storage">Log &amp; Storage</a>
+<a href="/portal/close">Tutup Portal</a>
 <a href="/logout">Logout</a>
 </nav>
 <div class="m">
@@ -45,13 +50,13 @@ nav a{flex:1 1 auto;text-align:center;padding:10px 4px;font-size:13px}
 <div id="msg" class="msg"></div>
 <h3>WiFi</h3>
 <label>SSID</label><input id="wssid" maxlength="32">
-<label>Password</label><input id="wpass" type="password" maxlength="64" placeholder="Wajib diisi ulang saat simpan">
+<label>Password</label><input id="wpass" type="password" maxlength="64" placeholder="Kosongkan jika tidak diubah">
 <h3>MQTT</h3>
 <p style="font-size:13px;color:#666;margin:4px 0;line-height:1.5">Broker: <b id="mqinfo">--</b><br>Diatur di firmware (<code>config.ino</code>) — reflash untuk mengubah.</p>
 <h3>Identity</h3>
-<label>Nomor Mesin</label><input id="mid" maxlength="32">
-<label>Password Login Baru</label><input id="lpass" type="password" maxlength="64" placeholder="Min 6 karakter">
-<button onclick="save()">Simpan</button>
+<label>Serial Number</label><input id="sn" readonly>
+<label>Nomor Mesin (SCADA ID)</label><input id="mid" maxlength="32">
+<button onclick="save()">Simpan &amp; Restart</button>
 </div>
 <script>
 function ah(){var t=sessionStorage.getItem('st');return t?{'X-Session':t}:{};}
@@ -61,10 +66,11 @@ if(r.status===401){sessionStorage.removeItem('st');location='/login';return null
 }).then(function(d){if(!d)return;
 document.getElementById('wssid').value=d.wssid||'';
 document.getElementById('mqinfo').textContent=(d.mhost||'-')+':'+(d.mport||1883);
+document.getElementById('sn').value=d.sn||'';
 document.getElementById('mid').value=d.mid||'';
 }).catch(function(){});}
 function save(){
-var ks=['wssid','wpass','mid','lpass'];
+var ks=['wssid','wpass','mid'];
 var b=ks.map(function(k){
 return k+'='+encodeURIComponent(document.getElementById(k).value);}).join('&');
 var m=document.getElementById('msg');
@@ -74,7 +80,6 @@ credentials:'same-origin',body:b})
 if(r.status==401){location='/login';return null}return r.json()
 }).then(function(d){if(!d)return;
 m.textContent=d.msg;m.className='msg '+(d.ok?'ok':'er');
-if(d.restart)setTimeout(function(){location='/login'},3000);
 }).catch(function(){m.textContent='Error';m.className='msg er';});}
 load();
 </script>
@@ -83,20 +88,22 @@ load();
 
 void setupWebSettings() {
   server.on("/settings", HTTP_GET, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) { redirectToLogin(req); return; }
     req->send_P(200, "text/html", SET_HTML);
   });
 
   // GET settings
   server.on("/api/settings", HTTP_GET, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) {
       req->send(401, "application/json", "{\"ok\":false}");
       return;
     }
-    char buf[256];
+    char buf[288];
     snprintf(buf, sizeof(buf),
-      "{\"wssid\":\"%s\",\"mhost\":\"%s\",\"mport\":%d,\"mid\":\"%s\"}",
-      cfg.wifiSSID, cfg.mqttBroker, cfg.mqttPort, cfg.machineId);
+      "{\"wssid\":\"%s\",\"mhost\":\"%s\",\"mport\":%d,\"mid\":\"%s\",\"sn\":\"%s\"}",
+      cfg.wifiSSID, cfg.mqttBroker, cfg.mqttPort, cfg.machineId, DEVICE_SERIAL_NUMBER);
     AsyncWebServerResponse* resp = req->beginResponse(200, "application/json", buf);
     resp->addHeader("Cache-Control", "no-store");
     req->send(resp);
@@ -104,6 +111,7 @@ void setupWebSettings() {
 
   // POST save settings (application/x-www-form-urlencoded)
   server.on("/api/settings", HTTP_POST, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) {
       req->send(401, "application/json", "{\"ok\":false}");
       return;
@@ -111,32 +119,33 @@ void setupWebSettings() {
 
     if (req->hasParam("wssid", true)) {
       String v = req->getParam("wssid", true)->value();
-      if (v.length() > 0)
+      v.trim();
+      if (v.length() > 0) {
         strncpy(cfg.wifiSSID, v.c_str(), sizeof(cfg.wifiSSID) - 1);
+        cfg.wifiSSID[sizeof(cfg.wifiSSID) - 1] = '\0';
+      }
     }
     if (req->hasParam("wpass", true)) {
       String v = req->getParam("wpass", true)->value();
-      if (v.length() > 0)
+      if (v.length() > 0) {
         strncpy(cfg.wifiPass, v.c_str(), sizeof(cfg.wifiPass) - 1);
+        cfg.wifiPass[sizeof(cfg.wifiPass) - 1] = '\0';
+      }
     }
-    // Broker & port MQTT TIDAK lagi dari web — konstanta di config.ino (reflash).
     if (req->hasParam("mid", true)) {
       String v = req->getParam("mid", true)->value();
-      if (v.length() > 0 && v.length() <= 32)
+      v.trim();
+      if (v.length() > 0 && v.length() <= 32) {
         strncpy(cfg.machineId, v.c_str(), sizeof(cfg.machineId) - 1);
-    }
-    if (req->hasParam("lpass", true)) {
-      String v = req->getParam("lpass", true)->value();
-      if (v.length() >= 6) sha256Hex(v.c_str(), cfg.passHash);
+        cfg.machineId[sizeof(cfg.machineId) - 1] = '\0';
+      }
     }
 
     saveConfig();
 
-    char resp[96];
-    snprintf(resp, sizeof(resp),
-      "{\"ok\":true,\"msg\":\"Tersimpan. Restart...\",\"restart\":true}");
-    req->send(200, "application/json", resp);
-    delay(1500);
-    ESP.restart();
+    req->send(200, "application/json",
+      "{\"ok\":true,\"msg\":\"Tersimpan. ESP restart ke mode normal...\",\"restart\":true}");
+    // Restart ditunda ke loop() agar tidak memblokir task AsyncTCP / memicu WDT.
+    requestDeferredRestart(1200);
   });
 }

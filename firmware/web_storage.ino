@@ -8,6 +8,7 @@ extern AsyncWebServer server;
 extern bool sdLock(uint32_t ms);
 extern void sdUnlock();
 void sendCsvDownload(AsyncWebServerRequest* req, const String& p);
+void touchPortalActivity();
 
 #if USE_SD
 #include <SD.h>
@@ -83,6 +84,7 @@ nav a{flex:1 1 auto;text-align:center;padding:10px 4px;font-size:13px}
 <a href="/dashboard">Dashboard</a>
 <a href="/settings">Settings</a>
 <a href="/storage" class="a">Log &amp; Storage</a>
+<a href="/portal/close">Tutup Portal</a>
 <a href="/logout">Logout</a>
 </nav>
 <div class="m">
@@ -195,11 +197,13 @@ go('/retort');
 
 void setupWebStorage() {
   server.on("/storage", HTTP_GET, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) { redirectToLogin(req); return; }
     req->send_P(200, "text/html", STOR_HTML);
   });
 
   server.on("/api/stor", HTTP_GET, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) {
       req->send(401, "application/json", "{\"ok\":false}");
       return;
@@ -214,16 +218,24 @@ void setupWebStorage() {
     if (req->hasParam("path")) path = req->getParam("path")->value();
     if (path.indexOf("..") >= 0) { req->send(403, "application/json", "{\"ok\":false}"); return; }
 
-    uint64_t tot = SD.totalBytes();
-    uint64_t usd = SD.usedBytes();
-    StorEntry entries[STOR_MAX];
+    // Alokasi di heap (bukan ~3.6 KB di stack task AsyncTCP) agar bebas stack overflow.
+    StorEntry* entries = (StorEntry*)malloc(sizeof(StorEntry) * STOR_MAX);
+    if (!entries) {
+      req->send(500, "application/json", "{\"sd\":true,\"ok\":false}");
+      return;
+    }
     int nEntries = 0;
     char latestCsv[48] = {0};
+    uint64_t tot = 0;
+    uint64_t usd = 0;
 
     if (!sdLock(1500)) {
+      free(entries);
       req->send(503, "application/json", "{\"sd\":true,\"busy\":true}");
       return;
     }
+    tot = SD.totalBytes();
+    usd = SD.usedBytes();
     File dir = SD.open(path);
     if (dir && dir.isDirectory()) {
       File e = dir.openNextFile();
@@ -253,15 +265,20 @@ void setupWebStorage() {
       "{\"sd\":true,\"total\":%llu,\"used\":%llu,\"free\":%llu,\"latestFile\":\"%s\",\"files\":[",
       (unsigned long long)tot, (unsigned long long)usd,
       (unsigned long long)(tot - usd), latestCsv);
-    String json = cap;
+    String json;
+    json.reserve(256 + nEntries * 88);
+    json = cap;
 
+    char row[112];
     for (int i = 0; i < nEntries; i++) {
       if (i > 0) json += ',';
-      json += "{\"name\":\"" + String(entries[i].name) + "\",\"dir\":" +
-        (entries[i].dir ? "true" : "false") +
-        ",\"size\":" + String((unsigned long)entries[i].size) + "}";
+      snprintf(row, sizeof(row), "{\"name\":\"%s\",\"dir\":%s,\"size\":%lu}",
+               entries[i].name, entries[i].dir ? "true" : "false",
+               (unsigned long)entries[i].size);
+      json += row;
     }
     json += "]}";
+    free(entries);
     req->send(200, "application/json", json);
 #else
     req->send(200, "application/json", "{\"sd\":false}");
@@ -269,6 +286,7 @@ void setupWebStorage() {
   });
 
   server.on("/api/stor/dl", HTTP_GET, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) { req->send(401, "text/plain", "Unauthorized"); return; }
 #if USE_SD
     if (state.logging) {
@@ -283,6 +301,7 @@ void setupWebStorage() {
   });
 
   server.on("/api/stor/del", HTTP_POST, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) { req->send(401, "application/json", "{\"ok\":false}"); return; }
 #if USE_SD
     if (!state.sdReady) { req->send(503, "application/json", "{\"ok\":false}"); return; }
@@ -296,11 +315,11 @@ void setupWebStorage() {
       req->send(403, "application/json", "{\"ok\":false}");
       return;
     }
-    if (!SD.exists(p)) { req->send(404, "application/json", "{\"ok\":false}"); return; }
-    bool ok;
     if (!sdLock(800)) { req->send(503, "application/json", "{\"ok\":false,\"busy\":true}"); return; }
-    ok = SD.remove(p);
+    bool exists = SD.exists(p);
+    bool ok = exists ? SD.remove(p) : false;
     sdUnlock();
+    if (!exists) { req->send(404, "application/json", "{\"ok\":false}"); return; }
     if (ok) req->send(200, "application/json", "{\"ok\":true}");
     else req->send(500, "application/json", "{\"ok\":false}");
 #else

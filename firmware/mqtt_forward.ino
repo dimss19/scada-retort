@@ -22,8 +22,11 @@ extern bool mqttPublishTopic(const char* topic, const char* payload);
 #define CSV_CHUNK_BYTES 384
 #define CSV_ACK_TIMEOUT_MS 180000UL
 #define CSV_CHUNK_INTERVAL_MS 75UL
+#define CSV_SCAN_INTERVAL_MS 60000UL  // safety-net scan SD 60 dtk (dipicu instan via forwardNotifyNewReady)
 
 volatile bool gFwdHasBacklog = false;
+static volatile bool gFwdScanNeeded = true;
+static unsigned long gLastScanMs = 0;
 
 static char gCsvPath[64] = {0};
 static char gCsvMarker[72] = {0};
@@ -180,7 +183,10 @@ static bool csvSendMeta() {
 }
 
 static bool csvSendChunk() {
-  uint8_t raw[CSV_CHUNK_BYTES];
+  // Buffer static agar tidak membebani stack loop() (~2.7 KB) setiap chunk.
+  static uint8_t raw[CSV_CHUNK_BYTES];
+  static unsigned char encoded[CSV_CHUNK_BYTES * 2];
+  static char payload[768];
   size_t count = 0;
   if (!sdLock(1200)) return false;
   File file = SD.open(gCsvPath, FILE_READ);
@@ -192,22 +198,18 @@ static bool csvSendChunk() {
   sdUnlock();
   if (!count) return false;
 
-  unsigned char encoded[CSV_CHUNK_BYTES * 2];
   size_t encodedLen = 0;
   if (mbedtls_base64_encode(encoded, sizeof(encoded) - 1, &encodedLen, raw, count) != 0) {
     return false;
   }
   encoded[encodedLen] = '\0';
 
-  char payload[768];
-  StaticJsonDocument<768> doc;
-  doc["id"] = cfg.machineId;
-  doc["file"] = gCsvName;
-  doc["transfer_id"] = gCsvTransferId;
-  doc["index"] = gCsvChunk;
-  doc["data"] = reinterpret_cast<const char*>(encoded);
-  size_t payloadLen = serializeJson(doc, payload, sizeof(payload));
-  if (!payloadLen || payloadLen >= sizeof(payload) - 1) {
+  int payloadLen = snprintf(
+    payload, sizeof(payload),
+    "{\"id\":\"%s\",\"file\":\"%s\",\"transfer_id\":\"%s\",\"index\":%lu,\"data\":\"%s\"}",
+    cfg.machineId, gCsvName, gCsvTransferId, (unsigned long)gCsvChunk,
+    reinterpret_cast<const char*>(encoded));
+  if (payloadLen <= 0 || (size_t)payloadLen >= sizeof(payload)) {
     Serial.println(F("[CSV] gagal serialize chunk"));
     return false;
   }
@@ -239,6 +241,12 @@ static bool csvSendEnd() {
 
 void forwardSetup() {
   csvResetTransfer();
+  gFwdScanNeeded = true;
+  gLastScanMs = 0;
+}
+
+void forwardNotifyNewReady() {
+  gFwdScanNeeded = true;
 }
 
 void forwardOnAck(const char* filename, const char* transferId, const char* status, const char* message) {
@@ -264,7 +272,10 @@ void forwardOnAck(const char* filename, const char* transferId, const char* stat
     gCsvName[0] = '\0';
     gCsvSize = 0;
     csvResetTransfer();
+    gFwdScanNeeded = true;
     gFwdHasBacklog = csvFindReady();
+    gLastScanMs = millis();
+    if (!gFwdHasBacklog) gFwdScanNeeded = false;
     return;
   }
   Serial.printf("[CSV] server menolak %s: %s, ulang dari awal\n",
@@ -282,9 +293,17 @@ void forwardOnMqttLost() {
 
 void forwardTick() {
   if (state.logging || !state.sdReady) return;
-  if (!gCsvPath[0] && !csvFindReady()) {
-    gFwdHasBacklog = false;
-    return;
+  if (!gCsvPath[0]) {
+    unsigned long now = millis();
+    if (!gFwdScanNeeded && (now - gLastScanMs < CSV_SCAN_INTERVAL_MS)) {
+      return;
+    }
+    gLastScanMs = now;
+    gFwdScanNeeded = false;
+    if (!csvFindReady()) {
+      gFwdHasBacklog = false;
+      return;
+    }
   }
   gFwdHasBacklog = true;
   if (!mqttIsConnected()) return;
@@ -312,6 +331,7 @@ void forwardTick() {
 
 volatile bool gFwdHasBacklog = false;
 void forwardSetup() {}
+void forwardNotifyNewReady() {}
 void forwardOnAck(const char*, const char*, const char*, const char*) {}
 bool forwardIsWaitingAck() { return false; }
 void forwardOnMqttLost() {}

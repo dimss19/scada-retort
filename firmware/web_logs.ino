@@ -8,6 +8,7 @@ extern RetortState    state;
 extern AsyncWebServer server;
 extern bool sdLock(uint32_t ms);
 extern void sdUnlock();
+void touchPortalActivity();
 
 #if USE_SD
 #include <SD.h>
@@ -20,7 +21,10 @@ void sendCsvDownload(AsyncWebServerRequest* req, const String& p) {
     req->send(403, "text/plain", "Forbidden");
     return;
   }
-  if (!SD.exists(p)) { req->send(404, "text/plain", "Not found"); return; }
+  if (!sdLock(800)) { req->send(503, "text/plain", "SD busy"); return; }
+  bool exists = SD.exists(p);
+  sdUnlock();
+  if (!exists) { req->send(404, "text/plain", "Not found"); return; }
 
   int slash = p.lastIndexOf('/');
   String fname = (slash >= 0) ? p.substring(slash + 1) : p;
@@ -62,12 +66,14 @@ void sendCsvDownload(AsyncWebServerRequest* req, const String& p) {
 
 void setupWebLogs() {
   server.on("/logs", HTTP_GET, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) { redirectToLogin(req); return; }
     req->redirect("/storage");
   });
 
   // Download CSV: ?latest=1 (file terbaru) atau ?path=/retort/<file>.csv
   server.on("/api/dl", HTTP_GET, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) {
       req->send(401, "text/plain", "Unauthorized");
       return;

@@ -11,9 +11,25 @@ extern int gLastMqttState;
 extern char gLastTs[32];
 extern char gLastClock[32];
 extern char gLastIso[26];
-extern char sessionToken[65];
+extern char sessionToken[33];
 extern volatile uint16_t gRingDepth;
 extern volatile uint32_t gCsvDropped;
+
+void touchPortalActivity();
+
+static void jsonEscapeStr(const char* src, char* dst, size_t dstLen) {
+  size_t j = 0;
+  for (size_t i = 0; src && src[i] != '\0' && j + 2 < dstLen; i++) {
+    char c = src[i];
+    if (c == '"' || c == '\\') {
+      dst[j++] = '\\';
+      dst[j++] = c;
+    } else if ((unsigned char)c >= 0x20) {
+      dst[j++] = c;
+    }
+  }
+  dst[j] = '\0';
+}
 
 static const char DASH_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html><html><head>
@@ -61,6 +77,7 @@ nav a{flex:1 1 auto;text-align:center;padding:10px 4px;font-size:13px}
 <a href="/dashboard" class="a">Dashboard</a>
 <a href="/settings">Settings</a>
 <a href="/storage">Log &amp; Storage</a>
+<a href="/portal/close">Tutup Portal</a>
 <a href="/logout">Logout</a>
 </nav>
 <div class="m">
@@ -203,13 +220,14 @@ applyStatus(d);
 var h=document.getElementById('hint');
 if(!h.textContent){h.textContent='Menunggu ESP (Modbus/WiFi sibuk)...';}
 });}
-u();setInterval(u,2000);
+u();setInterval(u,3000);
 </script>
 </body></html>
 )rawliteral";
 
 void setupWebDashboard() {
   server.on("/dashboard", HTTP_GET, [](AsyncWebServerRequest* req) {
+    touchPortalActivity();
     if (!isSessionValid(req)) { redirectToLogin(req); return; }
     req->send_P(200, "text/html", DASH_HTML);
   });
@@ -221,41 +239,40 @@ void setupWebDashboard() {
     }
     // Fase nyata (heating/holding/cooling) — di mode Modbus dihitung dari PV/SV.
     const char* st = phaseName(state.phase);
-    StaticJsonDocument<896> doc;
-    doc["wifi"]  = state.wifiConnected;
-    doc["mqtt"]  = state.mqttConnected;
-    doc["phase"] = st;
-    doc["temp"]  = state.temperature;
-    doc["sp"]    = state.setpoint;
-    doc["mv"]    = mvSimEffectivePercent();
-    doc["mvReal"]= state.mv;
-    doc["mvSim"] = mvSimIsActive();
-    doc["mvSimAvail"] = mvSimIsAvailable();
-    doc["tnlDi"] = tnlDiIsActive();
-    doc["run"]   = state.ctrlRun;
-    doc["sd"]    = state.sdReady;
-    doc["log"]   = state.logging;
-    doc["buf"]   = gRingDepth;
-    doc["drop"]  = gCsvDropped;
     char psBuf[8];
     tnlFormatPs(psBuf, sizeof(psBuf));
-    doc["ps"]    = psBuf;
-    doc["tot"]     = state.totMs;
-    doc["stp"]     = state.stpMs;
-    doc["clock"] = gLastClock;
-    doc["ts"]    = gLastTs;
-    doc["iso"]   = gLastIso;
-    doc["rtc"]   = rtcIsOk();
-    doc["ntpSync"] = rtcNtpIsSynced();
-    doc["ssid"]  = cfg.wifiSSID;
-    doc["broker"]= cfg.mqttBroker;
-    doc["mport"] = cfg.mqttPort;
-    doc["wfail"] = gLastStaDiscReason;
-    doc["mfail"] = gLastMqttState;
-    doc["token"] = sessionToken;
+    char safeSsid[68];
+    jsonEscapeStr(cfg.wifiSSID, safeSsid, sizeof(safeSsid));
+
     char buf[720];
-    size_t n = serializeJson(doc, buf, sizeof(buf));
-    if (n >= sizeof(buf)) {
+    int n = snprintf(
+      buf, sizeof(buf),
+      "{\"wifi\":%s,\"mqtt\":%s,\"phase\":\"%s\",\"temp\":%.1f,\"sp\":%.1f,"
+      "\"mv\":%.1f,\"mvReal\":%.1f,\"mvSim\":%s,\"mvSimAvail\":%s,\"tnlDi\":%s,"
+      "\"run\":%s,\"sd\":%s,\"log\":%s,\"buf\":%u,\"drop\":%lu,"
+      "\"ps\":\"%s\",\"tot\":\"%s\",\"stp\":\"%s\","
+      "\"clock\":\"%s\",\"ts\":\"%s\",\"iso\":\"%s\","
+      "\"rtc\":%s,\"ntpSync\":%s,\"ssid\":\"%s\",\"broker\":\"%s\","
+      "\"mport\":%u,\"wfail\":%d,\"mfail\":%d,\"token\":\"%s\"}",
+      state.wifiConnected ? "true" : "false",
+      state.mqttConnected ? "true" : "false",
+      st, state.temperature, state.setpoint,
+      mvSimEffectivePercent(), state.mv,
+      mvSimIsActive() ? "true" : "false",
+      mvSimIsAvailable() ? "true" : "false",
+      tnlDiIsActive() ? "true" : "false",
+      state.ctrlRun ? "true" : "false",
+      state.sdReady ? "true" : "false",
+      state.logging ? "true" : "false",
+      (unsigned)gRingDepth, (unsigned long)gCsvDropped,
+      psBuf, state.totMs, state.stpMs,
+      gLastClock, gLastTs, gLastIso,
+      rtcIsOk() ? "true" : "false",
+      rtcNtpIsSynced() ? "true" : "false",
+      safeSsid, cfg.mqttBroker,
+      (unsigned)cfg.mqttPort, gLastStaDiscReason, gLastMqttState,
+      sessionToken);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) {
       req->send(500, "application/json", "{\"ok\":false}");
       return;
     }

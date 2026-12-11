@@ -66,7 +66,7 @@ static void tnlFormatTimeRaw(uint16_t raw, uint8_t timeUnit, char* out, size_t o
 }
 
 static void mbInterFrameGap() {
-  delay(MB_INTERFRAME_MS);
+  vTaskDelay(pdMS_TO_TICKS(MB_INTERFRAME_MS));
 }
 
 static void tnlLoadTimeUnit() {
@@ -141,6 +141,7 @@ static bool mbRead(uint8_t fc, uint16_t addr, uint8_t count, uint16_t* out) {
   while (millis() - start < MB_TIMEOUT_MS) {
     while (Serial1.available() && got < sizeof(resp)) resp[got++] = Serial1.read();
     if (got >= need) break;
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
   if (got < need)              return false;
   if (resp[0] != TNL_SLAVE_ID) return false;
@@ -187,6 +188,7 @@ static bool mbReadDiscrete(uint16_t addr, uint8_t qty, uint8_t* bitsOut) {
         if (expected <= sizeof(resp) && got >= expected) break;
       }
     }
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
   if (got < 5 || resp[0] != TNL_SLAVE_ID) return false;
   if (resp[1] & 0x80 || resp[1] != 0x02) return false;
@@ -235,6 +237,7 @@ static bool mbWriteSingle(uint16_t addr, uint16_t value) {
   while (millis() - start < MB_TIMEOUT_MS) {
     while (Serial1.available() && got < sizeof(resp)) resp[got++] = Serial1.read();
     if (got >= 8) break;
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
   if (got < 8) return false;
   if (resp[0] != TNL_SLAVE_ID) return false;
@@ -278,6 +281,7 @@ static bool mbWriteMultiple(uint16_t addr, uint8_t count, const uint16_t* values
   while (millis() - start < MB_TIMEOUT_MS) {
     while (Serial1.available() && got < sizeof(resp)) resp[got++] = Serial1.read();
     if (got >= 8) break;
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
   if (got < 8) return false;
   if (resp[0] != TNL_SLAVE_ID) return false;

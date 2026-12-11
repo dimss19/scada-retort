@@ -14,7 +14,6 @@
 #include <ESPAsyncWebServer.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
-#include "mbedtls/sha256.h"
 #include "esp_task_wdt.h"
 #include "esp_idf_version.h"
 
@@ -55,6 +54,7 @@ static void setupWatchdog() {
 #define USE_STORE_FORWARD true
 
 // --- Pin Assignments ---
+#define PIN_BOOT_BTN    0    // Tombol BOOT ESP32-S3 (active LOW) — tahan 2 dtk buka/tutup portal
 #define PIN_RTC_SDA     8
 #define PIN_RTC_SCL     9
 #define PIN_SD_CS       10
@@ -66,9 +66,8 @@ static void setupWatchdog() {
 #define PIN_RS485_DE    -1   // board auto-direction (tak ada pin DE)
 
 // --- Constants ---
-#define SESSION_TIMEOUT_MS   28800000UL  // 8 jam (dashboard industri)
-#define DASHBOARD_POLL_MS    2000
-#define K_WEB_SESS           "web_sess"
+#define SESSION_TIMEOUT_MS   600000UL    // 10 menit (selaras batas maksimum sesi portal)
+#define DASHBOARD_POLL_MS    3000
 
 // --- Globals ---
 AppConfig   cfg;
@@ -80,8 +79,18 @@ AsyncWebServer server(80);
 PatternStep gPatternSteps[20];
 uint8_t     gPatternStepCount = 0;
 
-char sessionToken[65]      = {0};
+// Session ringan di RAM saja (aktif hanya saat Captive Portal terbuka — zero NVS wear)
+char sessionToken[33]      = {0};
 unsigned long sessionStart = 0;
+
+// Deferred restart (dipicu dari AsyncWebServer, dieksekusi aman dari loop())
+static volatile bool gRestartReq = false;
+static unsigned long gRestartAtMs = 0;
+
+void requestDeferredRestart(unsigned long delayMs) {
+  gRestartAtMs = millis() + delayMs;
+  gRestartReq = true;
+}
 
 // --- Sinkronisasi task logger (akuisisi data) vs loop (jaringan/web) ---
 // Modbus + tulis SD dijalankan di task khusus berprioritas tinggi (core 1)
@@ -128,109 +137,6 @@ bool isWatchdogReset(esp_reset_reason_t r) {
   return r == ESP_RST_WDT || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT;
 }
 
-// --- SHA256 ---
-void sha256Hex(const char* input, char* output) {
-  unsigned char hash[32];
-  mbedtls_sha256_context ctx;
-  mbedtls_sha256_init(&ctx);
-  mbedtls_sha256_starts(&ctx, 0);
-  mbedtls_sha256_update(&ctx, (const unsigned char*)input, strlen(input));
-  mbedtls_sha256_finish(&ctx, hash);
-  mbedtls_sha256_free(&ctx);
-  for (int i = 0; i < 32; i++) {
-    sprintf(output + (i * 2), "%02x", hash[i]);
-  }
-  output[64] = '\0';
-}
-
-// --- Session (NVS: tetap valid setelah reboot ESP / colok Modbus) ---
-void saveWebSession() {
-  if (sessionToken[0] == '\0') return;
-  prefs.begin("retort", false);
-  prefs.putString(K_WEB_SESS, sessionToken);
-  prefs.end();
-}
-
-void loadWebSession() {
-  prefs.begin("retort", true);
-  String t = prefs.getString(K_WEB_SESS, "");
-  prefs.end();
-  if (t.length() == 64) {
-    t.toCharArray(sessionToken, sizeof(sessionToken));
-    sessionStart = millis();
-    Serial.println(F("[AUTH] Session dipulihkan (NVS)"));
-  }
-}
-
-void clearWebSession() {
-  sessionToken[0] = '\0';
-  sessionStart = 0;
-  prefs.begin("retort", false);
-  prefs.remove(K_WEB_SESS);
-  prefs.end();
-}
-
-void generateSession() {
-  char raw[64];
-  snprintf(raw, sizeof(raw), "%08lx%08lx%lu",
-           (unsigned long)esp_random(), (unsigned long)esp_random(), millis());
-  sha256Hex(raw, sessionToken);
-  sessionStart = millis();
-  saveWebSession();
-}
-
-static bool tokenMatchesSession(const String& v) {
-  if (v.length() == 0 || v.length() > 64) return false;
-  if (!v.equals(sessionToken)) return false;
-  sessionStart = millis();
-  return true;
-}
-
-bool isSessionValid(AsyncWebServerRequest* req) {
-  if (sessionToken[0] == '\0') return false;
-  if (millis() - sessionStart > SESSION_TIMEOUT_MS) {
-    clearWebSession();
-    return false;
-  }
-  // Cookie dulu — andal bila sessionStorage HP stale/kosong
-  if (req->hasHeader("Cookie")) {
-    String c = req->header("Cookie");
-    int i = c.indexOf("session=");
-    if (i >= 0) {
-      String v = c.substring(i + 8);
-      int s = v.indexOf(';');
-      if (s > 0) v = v.substring(0, s);
-      v.trim();
-      if (tokenMatchesSession(v)) return true;
-    }
-  }
-  if (req->hasHeader("X-Session")) {
-    if (tokenMatchesSession(req->header("X-Session"))) return true;
-  }
-  if (req->hasParam("t")) {
-    if (tokenMatchesSession(req->getParam("t")->value())) return true;
-  }
-  return false;
-}
-
-void redirectToLogin(AsyncWebServerRequest* req) {
-  req->redirect("/login");
-}
-
-const char* phaseName(RetortPhase p) {
-  switch (p) {
-    case PHASE_HEATING: return "HEATING";
-    case PHASE_HOLDING: return "HOLDING";
-    case PHASE_COOLING: return "COOLING";
-    default:            return "IDLE";
-  }
-}
-
-// Format P/S mirror TNL: "pattern-step" (contoh "2-01").
-void tnlFormatPs(char* out, size_t outLen) {
-  snprintf(out, outLen, "%u-%02u", (unsigned)state.pattern, (unsigned)state.step);
-}
-
 // --- Forward Declarations ---
 void loadConfig();
 void saveConfig();
@@ -238,6 +144,10 @@ void saveWatchdogPending(bool pending);
 bool loadWatchdogPending();
 void setupWiFiAP();
 void loopWiFiAP();
+bool portalIsActive();
+void stopConfigPortal();
+void touchPortalActivity();
+void requestPortalClose(unsigned long delayMs);
 void setupMQTT();
 void loopMQTT();
 void mqttPublishState();
@@ -286,9 +196,74 @@ bool mqttPublishTopic(const char* topic, const char* payload);
 const char* sdCurrentLogPath();
 void forwardSetup();
 void forwardTick();
+void forwardNotifyNewReady();
 void forwardOnAck(const char* filename, const char* transferId, const char* status, const char* message);
 bool forwardIsWaitingAck();
 void forwardOnMqttLost();
+
+// --- Session (RAM-only selama Captive Portal aktif) ---
+void clearWebSession() {
+  sessionToken[0] = '\0';
+  sessionStart = 0;
+}
+
+void generateSession() {
+  snprintf(sessionToken, sizeof(sessionToken), "%08lx%08lx%08lx%08lx",
+           (unsigned long)esp_random(), (unsigned long)esp_random(),
+           (unsigned long)esp_random(), (unsigned long)esp_random());
+  sessionStart = millis();
+}
+
+static bool tokenMatchesSession(const String& v) {
+  if (v.length() == 0 || v.length() > 32) return false;
+  if (!v.equals(sessionToken)) return false;
+  sessionStart = millis();
+  return true;
+}
+
+bool isSessionValid(AsyncWebServerRequest* req) {
+  if (!portalIsActive() || sessionToken[0] == '\0') return false;
+  if (millis() - sessionStart > SESSION_TIMEOUT_MS) {
+    clearWebSession();
+    return false;
+  }
+  if (req->hasHeader("Cookie")) {
+    String c = req->header("Cookie");
+    int i = c.indexOf("session=");
+    if (i >= 0) {
+      int start = i + 8;
+      int end = c.indexOf(';', start);
+      String v = (end > start) ? c.substring(start, end) : c.substring(start);
+      v.trim();
+      if (tokenMatchesSession(v)) return true;
+    }
+  }
+  if (req->hasHeader("X-Session")) {
+    if (tokenMatchesSession(req->header("X-Session"))) return true;
+  }
+  if (req->hasParam("t")) {
+    if (tokenMatchesSession(req->getParam("t")->value())) return true;
+  }
+  return false;
+}
+
+void redirectToLogin(AsyncWebServerRequest* req) {
+  req->redirect("/login");
+}
+
+const char* phaseName(RetortPhase p) {
+  switch (p) {
+    case PHASE_HEATING: return "HEATING";
+    case PHASE_HOLDING: return "HOLDING";
+    case PHASE_COOLING: return "COOLING";
+    default:            return "IDLE";
+  }
+}
+
+// Format P/S mirror TNL: "pattern-step" (contoh "2-01").
+void tnlFormatPs(char* out, size_t outLen) {
+  snprintf(out, outLen, "%u-%02u", (unsigned)state.pattern, (unsigned)state.step);
+}
 
 // ============================================================
 //  Task logger: akuisisi Modbus + tulis SD, presisi 1 detik.
@@ -305,10 +280,10 @@ static void loggerTask(void* pv) {
     strncpy(gLastTs, gLastClock, sizeof(gLastTs) - 1);
     gLastTs[sizeof(gLastTs) - 1] = '\0';
 #if USE_MODBUS
-    loopModbus();      // 1x poll PV+SV (timeout pendek, tak pernah block lama)
+    loopModbus();      // 1x poll PV+SV (yields saat tunggu UART, tak busy-spin)
 #endif
 #if USE_SD
-    sdServiceLog();    // tangani start/stop rekam + tulis 1 baris CSV
+    sdServiceLog();    // tangani start/stop rekam + tulis 1 baris TXT
 #endif
     esp_task_wdt_reset();
     vTaskDelayUntil(&last, period);  // jaga periode tepat 1000 ms
@@ -336,7 +311,7 @@ void setup() {
   Serial.printf("Reset reason: %s%s\n", gResetReason,
                 gBootEventPending ? " (watchdog event pending)" : "");
 
-  // Turunkan clock CPU: 160 MHz cukup cepat untuk web + Modbus,
+  // Turunkan clock CPU: 160 MHz cukup cepat untuk Modbus + MQTT + portal sesaat,
   // mengurangi panas & konsumsi daya ESP32-S3.
   setCpuFrequencyMhz(160);
 
@@ -356,19 +331,19 @@ void setup() {
   state.sdReady       = false;
   state.logging       = false;
 
-  loadWebSession();
   mvSimLoad();
   forwardSetup();
   state.setpoint = cfg.targetTemp;
 
-  setupWiFiAP();
+  // Daftarkan route web sekali saja; server.begin() TIDAK dipanggil saat boot.
+  // WebServer + SoftAP + DNS hanya menyala setelah tombol BOOT (GPIO 0) ditekan.
   setupWebAuth();
   setupWebDashboard();
   setupWebSettings();
   setupWebLogs();
   setupWebStorage();
-  server.begin();
 
+  setupWiFiAP();
   setupMQTT();
 
 #if USE_RTC
@@ -398,11 +373,19 @@ void setup() {
   setupWatchdog();
   xTaskCreatePinnedToCore(loggerTask, "logger", 8192, NULL, 3, NULL, 1);
 
-  Serial.println(F("=== Ready ==="));
+  Serial.println(F("=== Ready (mode normal STA — tahan BOOT 2 dtk untuk Captive Portal) ==="));
 }
 
 void loop() {
   esp_task_wdt_reset();
+
+  if (gRestartReq && (long)(millis() - gRestartAtMs) >= 0) {
+    gRestartReq = false;
+    stopConfigPortal();
+    delay(100);
+    ESP.restart();
+  }
+
   loopWiFiAP();
   loopMQTT();
 #if USE_RTC
@@ -414,7 +397,6 @@ void loop() {
 #if USE_OTA
   loopOTA();
 #endif
-  // Modbus & SD logging pindah ke loggerTask (core 1, prioritas tinggi)
-  // agar tidak terganggu blocking jaringan di sini.
-  delay(1);  // yield — beri waktu task lain & cegah busy-spin
+  // Yield hemat CPU: 2 ms saat portal aktif (DNS responsif), 5 ms saat mode normal.
+  vTaskDelay(pdMS_TO_TICKS(portalIsActive() ? 2 : 5));
 }

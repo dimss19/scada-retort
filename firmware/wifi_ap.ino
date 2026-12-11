@@ -1,42 +1,96 @@
 // ============================================================
-//  wifi_ap.ino  –  AP mode + Captive Portal + STA connection
+//  wifi_ap.ino  –  Mode normal STA-only + Captive Portal on-demand
+//  Captive Portal (SoftAP + DNS + WebServer) HANYA menyala setelah
+//  tombol BOOT (GPIO 0) ditekan tahan 2 detik, dan otomatis mati
+//  setelah idle/batas waktu agar kinerja ESP tetap ringan.
 // ============================================================
 
-extern AppConfig   cfg;
-extern RetortState state;
-extern DNSServer   dnsServer;
-extern int gLastStaDiscReason;
+extern AppConfig      cfg;
+extern RetortState    state;
+extern DNSServer      dnsServer;
+extern AsyncWebServer server;
+extern int            gLastStaDiscReason;
+
+void clearWebSession();
 
 static const IPAddress AP_IP(192, 168, 4, 1);
 static const IPAddress AP_MASK(255, 255, 255, 0);
-static unsigned long lastStaAttemptMs = 0;
-static const unsigned long STA_RETRY_MS = 10000;
-static bool configApActive = false;
 
-static void startConfigAP() {
+static const unsigned long STA_RETRY_MS           = 10000UL;
+static const unsigned long BOOT_HOLD_MS           = 2000UL;   // tahan BOOT 2 dtk
+static const unsigned long BOOT_RELEASE_DEBOUNCE  = 50UL;
+static const unsigned long PORTAL_IDLE_TIMEOUT_MS = 300000UL; // auto-off 5 mnt idle
+static const unsigned long PORTAL_MAX_DURATION_MS = 600000UL; // batas maks 10 mnt
+
+static unsigned long lastStaAttemptMs     = 0;
+static bool          configApActive       = false;
+static unsigned long gPortalOpenedAtMs    = 0;
+static unsigned long gPortalLastActivityMs = 0;
+
+// Deferred close (dari tombol "Tutup Portal" di browser)
+static volatile bool gPortalCloseReq  = false;
+static unsigned long gPortalCloseAtMs = 0;
+
+// State machine tombol BOOT (GPIO 0, active LOW)
+static bool          gBootWaitRelease = false;
+static bool          gBootPressing    = false;
+static bool          gBootTriggered   = false;
+static unsigned long gBootPressStart  = 0;
+static unsigned long gBootReleaseAt   = 0;
+
+bool portalIsActive() {
+  return configApActive;
+}
+
+void touchPortalActivity() {
+  gPortalLastActivityMs = millis();
+}
+
+void requestPortalClose(unsigned long delayMs) {
+  gPortalCloseAtMs = millis() + delayMs;
+  gPortalCloseReq = true;
+}
+
+static void startConfigPortal() {
   if (configApActive) return;
+
+  clearWebSession();
+  gPortalCloseReq = false;
+  gPortalOpenedAtMs = millis();
+  gPortalLastActivityMs = gPortalOpenedAtMs;
+
+  WiFi.mode(WIFI_AP_STA);
   WiFi.softAPConfig(AP_IP, AP_IP, AP_MASK);
   WiFi.softAP("RetortLogger-Config");
   dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
   dnsServer.start(53, "*", AP_IP);
+  server.begin();
   configApActive = true;
-  Serial.printf("[WiFi] Config AP on  IP=%s\n",
-                WiFi.softAPIP().toString().c_str());
+
+  Serial.printf("[PORTAL] Captive Portal ON  SSID=RetortLogger-Config  IP=%s  (auto-off %lum)\n",
+                WiFi.softAPIP().toString().c_str(),
+                PORTAL_IDLE_TIMEOUT_MS / 60000UL);
 }
 
-static void stopConfigAP() {
+void stopConfigPortal() {
   if (!configApActive) return;
+
+  gPortalCloseReq = false;
+  clearWebSession();
+  server.end();
   dnsServer.stop();
   WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
   configApActive = false;
-  Serial.println(F("[WiFi] Config AP off (STA aktif)"));
+
+  Serial.println(F("[PORTAL] Captive Portal OFF — kembali ke mode STA ringan"));
 }
 
 static void staConnect() {
   if (cfg.wifiSSID[0] == '\0') return;
   Serial.printf("[WiFi] STA connect → %s\n", cfg.wifiSSID);
   WiFi.disconnect(false);
-  delay(100);
+  vTaskDelay(pdMS_TO_TICKS(50));
   if (cfg.wifiPass[0] == '\0') {
     WiFi.begin(cfg.wifiSSID);
   } else {
@@ -56,37 +110,95 @@ static void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
       break;
     case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
       gLastStaDiscReason = info.wifi_sta_disconnected.reason;
-      Serial.printf("[WiFi] STA putus, reason=%d\n", gLastStaDiscReason);
-      // 2=SSID tidak ketemu, 15=password salah, 201=tidak ada AP
       state.wifiConnected = false;
-      startConfigAP();
+      Serial.printf("[WiFi] STA putus, reason=%d\n", gLastStaDiscReason);
+      // JANGAN otomatis nyalakan AP saat putus — AP hanya aktif via tombol BOOT.
       break;
     default:
       break;
   }
 }
 
+static void pollBootButton() {
+  bool pressed = (digitalRead(PIN_BOOT_BTN) == LOW);
+  unsigned long now = millis();
+
+  // Jika tombol masih tertekan saat power-on/reset, tunggu dilepas dulu.
+  if (gBootWaitRelease) {
+    if (!pressed) {
+      if (gBootReleaseAt == 0) gBootReleaseAt = now;
+      else if (now - gBootReleaseAt >= BOOT_RELEASE_DEBOUNCE) {
+        gBootWaitRelease = false;
+        gBootReleaseAt = 0;
+      }
+    } else {
+      gBootReleaseAt = 0;
+    }
+    return;
+  }
+
+  if (pressed) {
+    gBootReleaseAt = 0;
+    if (!gBootPressing) {
+      gBootPressing = true;
+      gBootTriggered = false;
+      gBootPressStart = now;
+    } else if (!gBootTriggered && (now - gBootPressStart >= BOOT_HOLD_MS)) {
+      gBootTriggered = true;
+      if (!configApActive) {
+        Serial.println(F("[BOOT] Tombol BOOT ditahan 2 dtk → buka Captive Portal"));
+        startConfigPortal();
+      } else {
+        Serial.println(F("[BOOT] Tombol BOOT ditahan 2 dtk → tutup Captive Portal"));
+        stopConfigPortal();
+      }
+    }
+  } else if (gBootPressing) {
+    if (gBootReleaseAt == 0) gBootReleaseAt = now;
+    else if (now - gBootReleaseAt >= BOOT_RELEASE_DEBOUNCE) {
+      gBootPressing = false;
+      gBootTriggered = false;
+      gBootReleaseAt = 0;
+    }
+  }
+}
+
 void setupWiFiAP() {
+  pinMode(PIN_BOOT_BTN, INPUT_PULLUP);
+  gBootWaitRelease = (digitalRead(PIN_BOOT_BTN) == LOW);
+
   WiFi.onEvent(onWiFiEvent);
-  WiFi.mode(WIFI_AP_STA);
-  WiFi.persistent(true);
+  // persistent(false): hindari tulis NVS flash berulang tiap WiFi.begin() retry.
+  WiFi.persistent(false);
+  // Mode normal: STA saja (tanpa SoftAP / DNS / WebServer).
+  WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   WiFi.setSleep(false);
-  // Daya penuh — 11 dBm terlalu lemah untuk WiFi pabrik / jarak jauh
   WiFi.setTxPower(WIFI_POWER_19_5dBm);
-
-  startConfigAP();
 
   if (cfg.wifiSSID[0] != '\0') {
     staConnect();
   } else {
-    Serial.println(F("[WiFi] SSID kosong — isi lewat Settings AP"));
+    Serial.println(F("[WiFi] SSID kosong — tahan tombol BOOT 2 dtk untuk buka Captive Portal"));
   }
 }
 
 void loopWiFiAP() {
+  pollBootButton();
+
   if (configApActive) {
     dnsServer.processNextRequest();
+
+    unsigned long now = millis();
+    if (gPortalCloseReq && (long)(now - gPortalCloseAtMs) >= 0) {
+      stopConfigPortal();
+    } else if (now - gPortalLastActivityMs >= PORTAL_IDLE_TIMEOUT_MS) {
+      Serial.println(F("[PORTAL] Idle timeout — menutup Captive Portal"));
+      stopConfigPortal();
+    } else if (now - gPortalOpenedAtMs >= PORTAL_MAX_DURATION_MS) {
+      Serial.println(F("[PORTAL] Batas durasi maksimum — menutup Captive Portal"));
+      stopConfigPortal();
+    }
   }
 
   bool connected = (WiFi.status() == WL_CONNECTED);
@@ -100,7 +212,6 @@ void loopWiFiAP() {
   } else if (!connected && state.wifiConnected) {
     state.wifiConnected = false;
     Serial.println(F("[WiFi] STA lost"));
-    startConfigAP();
   }
 
   if (!connected && cfg.wifiSSID[0] != '\0') {
