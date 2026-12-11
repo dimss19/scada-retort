@@ -107,14 +107,14 @@ nav a{flex:1 1 auto;text-align:center;padding:10px 4px;font-size:13px}
 </div></div></div>
 <script>
 var cp='/retort',dp='';
-function ah(){var t=sessionStorage.getItem('st');return t?{'X-Session':t}:{};}
-function tok(){return encodeURIComponent(sessionStorage.getItem('st')||'');}
-function fs(b){if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';
+  function ah(){var t=sessionStorage.getItem('st');return t?{'X-Session':t}:{};}
+  function tok(){return encodeURIComponent(sessionStorage.getItem('st')||'');}
+  function fs(b){if(b<1024)return b+' B';if(b<1048576)return(b/1024).toFixed(1)+' KB';
 if(b<1073741824)return(b/1048576).toFixed(2)+' MB';return(b/1073741824).toFixed(2)+' GB';}
 // Nama file log "YYYYMMDD_HHMMSS.txt/csv" → "DD-MM-YYYY HH:MM:SS" (tgl bln thn jam mnt dtk).
-function fmtName(n){var m=/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.(?:txt|csv)$/i.exec(n);
+  function fmtName(n){var m=/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.(?:txt|csv)$/i.exec(n);
 return m?m[3]+'-'+m[2]+'-'+m[1]+' '+m[4]+':'+m[5]+':'+m[6]:n;}
-function go(p){
+  function go(p){
 cp=p;
 document.getElementById('wb').style.display='block';
 fetch('/api/stor?path='+encodeURIComponent(p),{headers:ah(),credentials:'same-origin'}).then(function(r){
@@ -179,9 +179,9 @@ t3.appendChild(rb);
 }
 tr.appendChild(t1);tr.appendChild(t2);tr.appendChild(t3);tb.appendChild(tr);
 });}).catch(function(){});}
-function sm(p,n){dp=p;document.getElementById('dn').textContent=n;
+  function sm(p,n){dp=p;document.getElementById('dn').textContent=n;
 document.getElementById('dm').className='modal show';}
-function cm(){document.getElementById('dm').className='modal';dp='';}
+  function cm(){document.getElementById('dm').className='modal';dp='';}
 document.getElementById('dc').addEventListener('click',function(){
 if(!dp)return;
 fetch('/api/stor/del',{method:'POST',

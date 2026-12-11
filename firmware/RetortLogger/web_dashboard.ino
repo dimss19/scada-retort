@@ -121,8 +121,8 @@ nav a{flex:1 1 auto;text-align:center;padding:10px 4px;font-size:13px}
 <p id="hint" style="font-size:12px;color:#555;line-height:1.5;margin:0 0 14px"></p>
 </div>
 <script>
-function ah(){var t=sessionStorage.getItem('st');return t?{'X-Session':t}:{};}
-function applyStatus(d){
+  function ah(){var t=sessionStorage.getItem('st');return t?{'X-Session':t}:{};}
+  function applyStatus(d){
 if(d.clock){
 var p=d.clock.split(' ');
 if(p.length>=2){
@@ -200,7 +200,7 @@ var mk=d.mfail!=null?String(d.mfail):'0';
 h.textContent='MQTT '+(d.broker||'?')+':'+(d.mport||1883)+' - '+(me[mk]||'gagal (kode '+mk+')')+'. Cek broker & password di config.ino.';
 }
 }
-function u(retry){
+  function u(retry){
 var hdrs=retry?{}:ah();
 fetch('/api/status',{headers:hdrs,credentials:'same-origin',cache:'no-store'}).then(function(r){
 if(r.status===401){

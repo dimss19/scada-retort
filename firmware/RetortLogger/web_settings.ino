@@ -59,8 +59,8 @@ nav a{flex:1 1 auto;text-align:center;padding:10px 4px;font-size:13px}
 <button onclick="save()">Simpan &amp; Restart</button>
 </div>
 <script>
-function ah(){var t=sessionStorage.getItem('st');return t?{'X-Session':t}:{};}
-function load(){
+  function ah(){var t=sessionStorage.getItem('st');return t?{'X-Session':t}:{};}
+  function load(){
 fetch('/api/settings',{headers:ah(),credentials:'same-origin'}).then(function(r){
 if(r.status===401){sessionStorage.removeItem('st');location='/login';return null}return r.json()
 }).then(function(d){if(!d)return;
@@ -69,7 +69,7 @@ document.getElementById('mqinfo').textContent=(d.mhost||'-')+':'+(d.mport||1883)
 document.getElementById('sn').value=d.sn||'';
 document.getElementById('mid').value=d.mid||'';
 }).catch(function(){});}
-function save(){
+  function save(){
 var ks=['wssid','wpass','mid'];
 var b=ks.map(function(k){
 return k+'='+encodeURIComponent(document.getElementById(k).value);}).join('&');

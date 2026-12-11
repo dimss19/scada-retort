@@ -51,6 +51,27 @@ void requestPortalClose(unsigned long delayMs) {
   gPortalCloseReq = true;
 }
 
+// ESP32 hanya punya 1 radio: saat STA mencari AP (scan semua channel),
+// SoftAP ikut pindah channel → SSID portal hilang-muncul & klien terputus.
+// Selama portal aktif dan STA belum tersambung, hentikan percobaan STA.
+// (Simpan setting di portal selalu restart ESP, jadi STA tak perlu di sini.)
+static bool gStaPausedForPortal = false;
+
+static void pauseStaForPortal() {
+  if (gStaPausedForPortal) return;
+  gStaPausedForPortal = true;
+  WiFi.setAutoReconnect(false);
+  WiFi.disconnect(false);   // putus STA saja, SoftAP tetap jalan
+  Serial.println(F("[PORTAL] STA dijeda selama portal aktif (AP stabil)"));
+}
+
+static void resumeStaAfterPortal() {
+  if (!gStaPausedForPortal) return;
+  gStaPausedForPortal = false;
+  WiFi.setAutoReconnect(true);
+  lastStaAttemptMs = millis() - STA_RETRY_MS;  // retry segera di loop berikutnya
+}
+
 static void startConfigPortal() {
   if (configApActive) return;
 
@@ -66,6 +87,7 @@ static void startConfigPortal() {
   dnsServer.start(53, "*", AP_IP);
   server.begin();
   configApActive = true;
+  if (WiFi.status() != WL_CONNECTED) pauseStaForPortal();
 
   Serial.printf("[PORTAL] Captive Portal ON  SSID=RetortLogger-Config  IP=%s  (auto-off %lum)\n",
                 WiFi.softAPIP().toString().c_str(),
@@ -82,6 +104,7 @@ void stopConfigPortal() {
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
   configApActive = false;
+  resumeStaAfterPortal();
 
   Serial.println(F("[PORTAL] Captive Portal OFF — kembali ke mode STA ringan"));
 }
@@ -214,7 +237,10 @@ void loopWiFiAP() {
     Serial.println(F("[WiFi] STA lost"));
   }
 
-  if (!connected && cfg.wifiSSID[0] != '\0') {
+  // STA putus saat portal aktif → jeda STA agar AP tidak ikut scan/pindah channel.
+  if (!connected && configApActive) pauseStaForPortal();
+
+  if (!connected && !configApActive && cfg.wifiSSID[0] != '\0') {
     if (millis() - lastStaAttemptMs > STA_RETRY_MS) {
       Serial.println(F("[WiFi] Retry STA..."));
       staConnect();

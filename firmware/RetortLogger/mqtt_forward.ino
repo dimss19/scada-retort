@@ -41,6 +41,14 @@ static bool gCsvEndSent = false;
 static unsigned long gCsvEndSentAt = 0;
 static unsigned long gCsvLastSendAt = 0;
 
+// Server menolak file → jangan kirim ulang tanpa jeda (membanjiri MQTT & bisa
+// memicu TASK_WDT). Backoff 30s,60s,120s,240s; ditolak ke-5 → marker .rejected.
+#define CSV_REJECT_BACKOFF_MS 30000UL
+#define CSV_REJECT_MAX        5
+static uint8_t gCsvRejectCount = 0;
+static bool gCsvRetryWait = false;
+static unsigned long gCsvRetryAt = 0;
+
 // Hashing SHA-256 bertahap — hindari block loop() saat file CSV besar.
 static mbedtls_sha256_context gHashCtx;
 static bool gHashInProgress = false;
@@ -267,6 +275,8 @@ void forwardOnAck(const char* filename, const char* transferId, const char* stat
       sdUnlock();
     }
     Serial.printf("[CSV] impor sukses: %s (file asli tetap di SD)\n", gCsvName);
+    gCsvRejectCount = 0;
+    gCsvRetryWait = false;
     gCsvPath[0] = '\0';
     gCsvMarker[0] = '\0';
     gCsvName[0] = '\0';
@@ -278,9 +288,36 @@ void forwardOnAck(const char* filename, const char* transferId, const char* stat
     if (!gFwdHasBacklog) gFwdScanNeeded = false;
     return;
   }
-  Serial.printf("[CSV] server menolak %s: %s, ulang dari awal\n",
-                gCsvName, (message && message[0]) ? message : "tanpa keterangan");
+  const char* why = (message && message[0]) ? message : "tanpa keterangan";
+  if (gCsvRejectCount < 255) gCsvRejectCount++;
   csvResetTransfer();
+
+  if (gCsvRejectCount >= CSV_REJECT_MAX) {
+    // Ditolak berulang: tandai .rejected agar tidak dikirim lagi (CSV asli tetap di SD).
+    char rejected[80];
+    snprintf(rejected, sizeof(rejected), "%s.rejected", gCsvPath);
+    if (sdLock(1200)) {
+      SD.remove(rejected);
+      SD.rename(gCsvMarker, rejected);
+      sdUnlock();
+    }
+    Serial.printf("[CSV] %s ditolak %u kali (%s) → ditandai .rejected, dilewati\n",
+                  gCsvName, (unsigned)gCsvRejectCount, why);
+    gCsvPath[0] = '\0';
+    gCsvMarker[0] = '\0';
+    gCsvName[0] = '\0';
+    gCsvRejectCount = 0;
+    gCsvRetryWait = false;
+    gFwdScanNeeded = true;
+    return;
+  }
+
+  unsigned long backoff = CSV_REJECT_BACKOFF_MS << (gCsvRejectCount - 1);
+  gCsvRetryWait = true;
+  gCsvRetryAt = millis() + backoff;
+  Serial.printf("[CSV] server menolak %s: %s → coba lagi %lu dtk (%u/%u)\n",
+                gCsvName, why, backoff / 1000UL,
+                (unsigned)gCsvRejectCount, (unsigned)CSV_REJECT_MAX);
 }
 
 bool forwardIsWaitingAck() {
@@ -307,6 +344,10 @@ void forwardTick() {
   }
   gFwdHasBacklog = true;
   if (!mqttIsConnected()) return;
+  if (gCsvRetryWait) {
+    if ((long)(millis() - gCsvRetryAt) < 0) return;
+    gCsvRetryWait = false;
+  }
 
   if (gCsvEndSent) {
     if (millis() - gCsvEndSentAt >= CSV_ACK_TIMEOUT_MS) {
