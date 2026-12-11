@@ -8,6 +8,63 @@ interface Props {
     serialPort?: string | null;
 }
 
+export function parseTelemetryTimestamp(raw?: string | number | Date | null): Date | null {
+    if (raw === null || raw === undefined) return null;
+    if (raw instanceof Date) {
+        return Number.isNaN(raw.getTime()) ? null : raw;
+    }
+    if (typeof raw === 'number') {
+        if (!Number.isFinite(raw)) return null;
+        const d = new Date(raw);
+        return Number.isNaN(d.getTime()) ? null : d;
+    }
+
+    const trimmed = String(raw).trim();
+    if (!trimmed) return null;
+
+    // ISO-8601 format (e.g. "2026-12-11T15:33:41+07:00" or "2026-12-11T08:33:41Z")
+    if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+        const d = new Date(trimmed);
+        return Number.isNaN(d.getTime()) ? null : d;
+    }
+
+    // Strip Indonesian timezone suffix (WIB/WITA/WIT)
+    const noTz = trimmed.replace(/\s+(WIB|WITA|WIT)$/i, '').trim();
+
+    // Format: YYYY-MM-DD HH:MM:SS (manual parse, avoid raw new Date("YYYY-MM-DD HH:MM:SS"))
+    const ymdMatch = noTz.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (ymdMatch) {
+        const [, y, mo, d, h, mi, s = '0'] = ymdMatch;
+        const parsed = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    // Format: DD-MM-YYYY HH:MM:SS (ESP human format e.g. "11-12-2026 15:33:41 WIB")
+    const dmyMatch = noTz.match(/^(\d{1,2})-(\d{1,2})-(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (dmyMatch) {
+        const [, d, mo, y, h, mi, s = '0'] = dmyMatch;
+        const parsed = new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s));
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    // Format: M/D/YYYY H:MM:SS AM/PM
+    const mdyMatch = noTz.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})\s*(AM|PM)?$/i);
+    if (mdyMatch) {
+        const [, mo, d, y, hRaw, mi, s, ampm] = mdyMatch;
+        let h = Number(hRaw);
+        if (ampm) {
+            const upper = ampm.toUpperCase();
+            if (upper === 'PM' && h < 12) h += 12;
+            else if (upper === 'AM' && h === 12) h = 0;
+        }
+        const parsed = new Date(Number(y), Number(mo) - 1, Number(d), h, Number(mi), Number(s));
+        return Number.isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    const fallback = new Date(noTz);
+    return Number.isNaN(fallback.getTime()) ? null : fallback;
+}
+
 export default function TnFaceplateDisplay({ telemetry, modelType = 'TN', isOnline, serialPort }: Props) {
     const [blinkToggle, setBlinkToggle] = useState(false);
 
@@ -19,17 +76,18 @@ export default function TnFaceplateDisplay({ telemetry, modelType = 'TN', isOnli
     }, []);
 
     // Format timestamp
-    const updateTime = telemetry.timestamp
-        ? new Date(telemetry.timestamp).toLocaleDateString('id-ID', {
+    const parsedTimestamp = parseTelemetryTimestamp(telemetry.timestamp);
+    const updateTime = parsedTimestamp
+        ? parsedTimestamp.toLocaleDateString('id-ID', {
             day: '2-digit',
             month: '2-digit',
             year: 'numeric'
-        }) + ' ' + new Date(telemetry.timestamp).toLocaleTimeString('id-ID', {
+        }) + ' ' + parsedTimestamp.toLocaleTimeString('id-ID', {
             hour: '2-digit',
             minute: '2-digit',
             second: '2-digit'
         })
-        : new Date().toLocaleDateString('id-ID') + ' --:--:--';
+        : '-';
 
     // Format PV
     const pvDisplay = telemetry.sensorFault

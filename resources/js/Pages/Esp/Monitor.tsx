@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, router } from '@inertiajs/react';
 import { RetortTelemetry } from '@/Pages/Tn/retortTelemetry';
-import TnFaceplateDisplay from '@/Components/Tn/TnFaceplateDisplay';
+import TnFaceplateDisplay, { parseTelemetryTimestamp } from '@/Components/Tn/TnFaceplateDisplay';
 import RetortThermalChart from '@/Components/Tn/RetortThermalChart';
 import ProcessDetailView from '@/Components/History/ProcessDetailView';
 import EspPatternEditor from '@/Components/Esp/EspPatternEditor';
@@ -104,7 +104,7 @@ export default function EspMonitor({
             sv: data.sv ?? data.setting ?? 121.1,
             heating_mv: data.mv ?? 0,
             phase: data.phase ?? 'IDLE',
-            created_at: data.ts ?? data.recorded_at ?? new Date().toISOString(),
+            created_at: data.iso || data.ts || data.recorded_at || '',
         };
         setHistory(prev => {
             const next = [...prev.slice(-1799), historyEntry];
@@ -142,7 +142,7 @@ export default function EspMonitor({
                                 sv: h.sv ?? h.setting ?? 121.1,
                                 heating_mv: h.mv ?? 0,
                                 phase: h.phase ?? 'IDLE',
-                                created_at: h.ts ?? h.recorded_at ?? new Date().toISOString(),
+                                created_at: h.iso || h.ts || h.recorded_at || '',
                             }));
                             setHistory(formatted);
                         }
@@ -267,7 +267,7 @@ export default function EspMonitor({
             step: sNum,
             processTime: parseTimeDigits(telemetry.tot),
             remainingTime: parseTimeDigits(telemetry.stp),
-            timestamp: telemetry.ts || telemetry.iso || new Date().toISOString(),
+            timestamp: telemetry.iso || telemetry.ts || '',
         };
     }, [telemetry]);
 
@@ -602,7 +602,10 @@ export default function EspMonitor({
                                                 heatingLogs.map((log, index) => (
                                                     <tr key={`${log.created_at ?? index}-${index}`} className="hover:bg-blue-50/70 transition-colors">
                                                         <td className="whitespace-nowrap px-5 py-3 text-slate-600 font-bold">
-                                                            {log.created_at ? new Date(log.created_at).toLocaleTimeString('id-ID') : '--'}
+                                                            {(() => {
+                                                                const parsed = parseTelemetryTimestamp(log.created_at);
+                                                                return parsed ? parsed.toLocaleTimeString('id-ID') : '-';
+                                                            })()}
                                                         </td>
                                                         <td className="px-5 py-3 font-extrabold text-blue-700">
                                                             {Number(log.pv).toFixed(1)}

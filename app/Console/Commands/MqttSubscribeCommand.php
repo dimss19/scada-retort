@@ -3,6 +3,8 @@
 namespace App\Console\Commands;
 
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use PhpMqtt\Client\Facades\MQTT;
 use App\Events\SensorDataReceived;
 use App\Events\OtaProgressUpdated;
@@ -110,20 +112,80 @@ class MqttSubscribeCommand extends Command
                     \Illuminate\Support\Facades\Cache::put("esp_latest_system_event_{$machineCode}", $payload, now()->addHours(6));
                 });
 
-                // Topic: retort/csv/meta (ESP32 completed process CSV metadata)
-                $mqtt->subscribe('retort/csv/meta', function (string $topic, string $message) use (&$activeUploads, $csvStorageDir) {
+                // Topic: retort/csv/meta (ESP32 completed process CSV/TXT metadata)
+                $mqtt->subscribe('retort/csv/meta', function (string $topic, string $message) use (&$activeUploads, $csvStorageDir, $mqtt) {
                     $payload = json_decode($message, true);
                     if (!is_array($payload)) return;
 
-                    $machineCode = $payload['id'] ?? 'RT-001';
-                    $filename = basename($payload['file'] ?? 'process.txt');
-                    $transferId = $payload['transfer_id'] ?? uniqid();
+                    $machineCode = trim((string)($payload['id'] ?? 'RT-001'));
+                    $rawFile = (string)($payload['file'] ?? '');
+                    $filename = $this->sanitizeCsvFilename($rawFile);
+                    $transferId = trim((string)($payload['transfer_id'] ?? ''));
                     $size = (int)($payload['size'] ?? 0);
-                    $sha256 = strtolower(trim($payload['sha256'] ?? ''));
+                    $sha256 = strtolower(trim((string)($payload['sha256'] ?? '')));
 
-                    $key = "{$machineCode}_{$transferId}_{$filename}";
+                    if (!$this->isValidMachineCode($machineCode)) {
+                        $this->warn("[CSV META ERR] Invalid machine_id: {$machineCode}");
+                        if ($transferId !== '') {
+                            $this->sendCsvAck($mqtt, $machineCode, basename($rawFile), $transferId, 'error', 'id mesin tidak valid');
+                        }
+                        return;
+                    }
+
+                    if ($transferId === '' || !preg_match('/^[A-Za-z0-9_-]{1,64}$/', $transferId)) {
+                        $this->warn("[CSV META ERR] Invalid transfer_id for {$machineCode}/{$rawFile}");
+                        return;
+                    }
+
+                    if ($filename === null) {
+                        $safeDisplay = basename($rawFile);
+                        $this->warn("[CSV META ERR] nama file CSV tidak valid: {$machineCode}/{$safeDisplay} (transfer_id: {$transferId})");
+                        $this->sendCsvAck($mqtt, $machineCode, $safeDisplay, $transferId, 'error', 'nama file CSV tidak valid');
+                        return;
+                    }
+
+                    if ($size <= 0 || $size > 10 * 1024 * 1024) {
+                        $this->warn("[CSV META ERR] Invalid size {$size} for {$machineCode}/{$filename} (transfer_id: {$transferId})");
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', 'ukuran file tidak valid');
+                        return;
+                    }
+
+                    if ($sha256 !== '' && !preg_match('/^[0-9a-f]{64}$/', $sha256)) {
+                        $this->warn("[CSV META ERR] Invalid sha256 for {$machineCode}/{$filename} (transfer_id: {$transferId})");
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', 'SHA-256 tidak valid');
+                        return;
+                    }
+
+                    $this->cleanupStaleUploads($activeUploads);
+
+                    $key = $this->makeUploadKey($machineCode, $transferId, $filename);
+
+                    // Cegah sesi ganda bila file yang sama (sha256 sama) dikirim ulang
+                    if ($sha256 !== '' && $this->isSha256AlreadyImported($machineCode, $sha256)) {
+                        $activeUploads[$key] = [
+                            'machine_code' => $machineCode,
+                            'file' => $filename,
+                            'transfer_id' => $transferId,
+                            'size' => $size,
+                            'sha256' => $sha256,
+                            'path' => null,
+                            'next_index' => 0,
+                            'received' => 0,
+                            'already_imported' => true,
+                            'error' => null,
+                            'updated_at' => time(),
+                        ];
+                        $this->info("[CSV OK] Duplicate SHA-256 already imported for {$machineCode}/{$filename} (transfer_id: {$transferId}) — imported");
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'imported', 'Already imported');
+                        return;
+                    }
+
                     $partPath = "{$csvStorageDir}/{$key}.part";
-                    file_put_contents($partPath, '');
+                    if (file_put_contents($partPath, '') === false) {
+                        $this->error("[CSV META ERR] Failed to create part file: {$partPath}");
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', 'Gagal membuat file sementara');
+                        return;
+                    }
 
                     $activeUploads[$key] = [
                         'machine_code' => $machineCode,
@@ -132,9 +194,14 @@ class MqttSubscribeCommand extends Command
                         'size' => $size,
                         'sha256' => $sha256,
                         'path' => $partPath,
+                        'next_index' => 0,
+                        'received' => 0,
+                        'already_imported' => false,
+                        'error' => null,
+                        'updated_at' => time(),
                     ];
 
-                    $this->info("[DATA META] {$machineCode}/{$filename} ({$size} bytes, id: {$transferId})");
+                    $this->info("[DATA META] {$machineCode}/{$filename} ({$size} bytes, transfer_id: {$transferId})");
                 });
 
                 // Topic: retort/csv/chunk (ESP32 completed process data chunks)
@@ -142,17 +209,49 @@ class MqttSubscribeCommand extends Command
                     $payload = json_decode($message, true);
                     if (!is_array($payload)) return;
 
-                    $machineCode = $payload['id'] ?? 'RT-001';
-                    $filename = basename($payload['file'] ?? 'process.txt');
-                    $transferId = $payload['transfer_id'] ?? '';
-                    $key = "{$machineCode}_{$transferId}_{$filename}";
+                    $machineCode = trim((string)($payload['id'] ?? 'RT-001'));
+                    $filename = $this->sanitizeCsvFilename((string)($payload['file'] ?? ''));
+                    $transferId = trim((string)($payload['transfer_id'] ?? ''));
+                    if ($filename === null || $transferId === '') return;
 
+                    $key = $this->makeUploadKey($machineCode, $transferId, $filename);
                     if (!isset($activeUploads[$key])) return;
 
-                    $chunkData = base64_decode($payload['data'] ?? '', true);
-                    if ($chunkData !== false) {
-                        file_put_contents($activeUploads[$key]['path'], $chunkData, FILE_APPEND);
+                    $activeUploads[$key]['updated_at'] = time();
+
+                    if (!empty($activeUploads[$key]['already_imported']) || !empty($activeUploads[$key]['error'])) {
+                        return;
                     }
+
+                    if (isset($payload['index'])) {
+                        $index = (int)$payload['index'];
+                        $expectedIndex = (int)$activeUploads[$key]['next_index'];
+                        if ($index < $expectedIndex) {
+                            // Duplikat chunk dari QoS 1 retransmit -> abaikan
+                            return;
+                        }
+                        if ($index !== $expectedIndex) {
+                            $activeUploads[$key]['error'] = "chunk tidak urut: {$index}, diharapkan {$expectedIndex}";
+                            $this->warn("[CSV CHUNK ERR] {$machineCode}/{$filename} (transfer_id: {$transferId}): {$activeUploads[$key]['error']}");
+                            return;
+                        }
+                    }
+
+                    $chunkData = base64_decode((string)($payload['data'] ?? ''), true);
+                    if ($chunkData === false || $chunkData === '') {
+                        $activeUploads[$key]['error'] = 'chunk base64 tidak valid';
+                        $this->warn("[CSV CHUNK ERR] {$machineCode}/{$filename} (transfer_id: {$transferId}): invalid base64");
+                        return;
+                    }
+
+                    $written = file_put_contents($activeUploads[$key]['path'], $chunkData, FILE_APPEND);
+                    if ($written === false) {
+                        $activeUploads[$key]['error'] = 'gagal menulis chunk';
+                        return;
+                    }
+
+                    $activeUploads[$key]['next_index']++;
+                    $activeUploads[$key]['received'] += strlen($chunkData);
                 });
 
                 // Topic: retort/csv/end (ESP32 finished sending chunks -> verify & import)
@@ -160,43 +259,99 @@ class MqttSubscribeCommand extends Command
                     $payload = json_decode($message, true);
                     if (!is_array($payload)) return;
 
-                    $machineCode = $payload['id'] ?? 'RT-001';
-                    $filename = basename($payload['file'] ?? 'process.txt');
-                    $transferId = $payload['transfer_id'] ?? '';
-                    $key = "{$machineCode}_{$transferId}_{$filename}";
+                    $machineCode = trim((string)($payload['id'] ?? 'RT-001'));
+                    $rawFile = (string)($payload['file'] ?? '');
+                    $filename = $this->sanitizeCsvFilename($rawFile);
+                    $transferId = trim((string)($payload['transfer_id'] ?? ''));
+                    $endSize = isset($payload['size']) ? (int)$payload['size'] : 0;
+                    $endSha = strtolower(trim((string)($payload['sha256'] ?? '')));
+
+                    if ($transferId === '') return;
+
+                    if ($filename === null) {
+                        $safeDisplay = basename($rawFile);
+                        $this->warn("[CSV END ERR] nama file CSV tidak valid: {$machineCode}/{$safeDisplay} (transfer_id: {$transferId})");
+                        $this->sendCsvAck($mqtt, $machineCode, $safeDisplay, $transferId, 'error', 'nama file CSV tidak valid');
+                        return;
+                    }
+
+                    $key = $this->makeUploadKey($machineCode, $transferId, $filename);
 
                     if (!isset($activeUploads[$key])) {
+                        // Jika file dengan sha256 yang sama sudah pernah diimpor, anggap sukses
+                        if ($endSha !== '' && $this->isSha256AlreadyImported($machineCode, $endSha)) {
+                            $this->info("[CSV OK] Duplicate SHA-256 already imported on END for {$machineCode}/{$filename} (transfer_id: {$transferId}) — imported");
+                            $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'imported', 'Already imported');
+                            return;
+                        }
                         $this->warn("[CSV END] No active upload found for key {$key}");
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', 'Metadata upload belum diterima');
                         return;
                     }
 
                     $upload = $activeUploads[$key];
                     unset($activeUploads[$key]);
 
-                    $partPath = $upload['path'];
-                    $expectedSha = $upload['sha256'];
+                    if (!empty($upload['already_imported'])) {
+                        $this->info("[CSV OK] Duplicate SHA-256 confirmed on END for {$machineCode}/{$filename} (transfer_id: {$transferId}) — imported");
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'imported', 'Already imported');
+                        return;
+                    }
 
-                    if (!file_exists($partPath)) {
+                    $partPath = $upload['path'];
+                    $expectedSize = $endSize > 0 ? $endSize : (int)($upload['size'] ?? 0);
+                    $expectedSha = $endSha !== '' ? $endSha : (string)($upload['sha256'] ?? '');
+
+                    if (!empty($upload['error'])) {
+                        $this->error("[CSV ERR] Upload error for {$machineCode}/{$filename} (transfer_id: {$transferId}): {$upload['error']}");
+                        if ($partPath) @unlink($partPath);
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', $upload['error']);
+                        return;
+                    }
+
+                    if (!$partPath || !file_exists($partPath)) {
                         $this->error("[CSV ERR] Part file not found: {$partPath}");
                         $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', 'File not found');
                         return;
                     }
 
-                    $actualSha = strtolower(hash_file('sha256', $partPath));
-                    if (!empty($expectedSha) && $actualSha !== $expectedSha) {
-                        $this->error("[CSV ERR] SHA256 mismatch: actual {$actualSha} vs expected {$expectedSha}");
+                    $actualSize = (int)filesize($partPath);
+                    if ($expectedSize > 0 && $actualSize !== $expectedSize) {
+                        $this->error("[CSV ERR] Size mismatch for {$machineCode}/{$filename} (transfer_id: {$transferId}): actual {$actualSize} vs expected {$expectedSize}");
+                        @unlink($partPath);
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', "Size mismatch ({$actualSize} != {$expectedSize})");
+                        return;
+                    }
+
+                    $actualSha = strtolower((string)hash_file('sha256', $partPath));
+                    if ($expectedSha !== '' && $actualSha !== $expectedSha) {
+                        $this->error("[CSV ERR] SHA256 mismatch for {$machineCode}/{$filename} (transfer_id: {$transferId}): actual {$actualSha} vs expected {$expectedSha}");
                         @unlink($partPath);
                         $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', 'Checksum mismatch');
                         return;
                     }
 
-                    // Parse and import CSV rows into TnProcessHistory
+                    // Cek ulang deduplikasi SHA-256 sebelum impor
+                    if ($this->isSha256AlreadyImported($machineCode, $actualSha)) {
+                        @unlink($partPath);
+                        $this->info("[CSV OK] Duplicate SHA-256 skipped for {$machineCode}/{$filename} (transfer_id: {$transferId}) — imported");
+                        $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'imported', 'Already imported');
+                        return;
+                    }
+
+                    // Kirim status processing (opsional) sebelum transaksi impor DB
+                    $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'processing', 'Importing file');
+
+                    // Parse dan impor dalam satu DB transaction; kirim "imported" hanya setelah commit
                     try {
-                        $count = $this->importCompletedCsv($machineCode, $filename, $partPath);
-                        $this->info("[CSV OK] Successfully imported {$count} rows for {$machineCode}/{$filename}");
+                        $count = DB::transaction(function () use ($machineCode, $filename, $partPath) {
+                            return $this->importCompletedCsv($machineCode, $filename, $partPath);
+                        });
+                        $this->markSha256Imported($machineCode, $actualSha, $filename);
+                        $this->info("[CSV OK] {$machineCode}/{$filename} (transfer_id: {$transferId}): {$count} rows imported");
                         $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'imported', "Imported {$count} readings");
                     } catch (\Throwable $e) {
-                        $this->error("[CSV ERR] Failed to import: " . $e->getMessage());
+                        $this->error("[CSV ERR] Failed to import {$machineCode}/{$filename} (transfer_id: {$transferId}): " . $e->getMessage());
                         $this->sendCsvAck($mqtt, $machineCode, $filename, $transferId, 'error', $e->getMessage());
                     } finally {
                         @unlink($partPath);
@@ -261,7 +416,106 @@ class MqttSubscribeCommand extends Command
     }
 
     /**
-     * Send ACK back to ESP32 on retort/csv/ack
+     * Validate and sanitize CSV/TXT filename from ESP32 (prevent path traversal)
+     */
+    protected function sanitizeCsvFilename(string $rawFilename): ?string
+    {
+        $name = basename(str_replace('\\', '/', trim($rawFilename)));
+        if (!preg_match('/^\d{8}_\d{6}\.(txt|csv)$/i', $name)) {
+            return null;
+        }
+        return $name;
+    }
+
+    /**
+     * Validate machine_code format
+     */
+    protected function isValidMachineCode(string $machineCode): bool
+    {
+        return (bool) preg_match('/^[A-Za-z0-9_-]{1,32}$/', $machineCode);
+    }
+
+    /**
+     * Build unique upload session key: machine_id + transfer_id + filename
+     */
+    protected function makeUploadKey(string $machineCode, string $transferId, string $filename): string
+    {
+        return "{$machineCode}_{$transferId}_{$filename}";
+    }
+
+    /**
+     * Check if a file with the same SHA-256 was already imported for this machine
+     */
+    protected function isSha256AlreadyImported(string $machineCode, string $sha256): bool
+    {
+        if ($sha256 === '') {
+            return false;
+        }
+        return Cache::has("esp_csv_imported_sha256_{$machineCode}_{$sha256}");
+    }
+
+    /**
+     * Mark SHA-256 as imported (prevents duplicate sessions on resend)
+     */
+    protected function markSha256Imported(string $machineCode, string $sha256, string $filename): void
+    {
+        if ($sha256 === '') {
+            return;
+        }
+        Cache::put("esp_csv_imported_sha256_{$machineCode}_{$sha256}", [
+            'file' => $filename,
+            'imported_at' => now()->toIso8601String(),
+        ], now()->addDays(90));
+    }
+
+    /**
+     * Remove abandoned upload sessions older than 10 minutes
+     */
+    protected function cleanupStaleUploads(array &$activeUploads): void
+    {
+        $cutoff = time() - 600;
+        foreach ($activeUploads as $key => $upload) {
+            if (($upload['updated_at'] ?? 0) < $cutoff) {
+                if (!empty($upload['path']) && file_exists($upload['path'])) {
+                    @unlink($upload['path']);
+                }
+                unset($activeUploads[$key]);
+            }
+        }
+    }
+
+    /**
+     * Parse timestamp string from ESP TXT/CSV rows into WIB (Y-m-d H:i:s)
+     */
+    protected function parseRowTimestamp(?string $raw): string
+    {
+        $ts = trim((string) $raw);
+        if ($ts !== '') {
+            // Strip WIB/WITA/WIT timezone label that Carbon::parse may reject
+            $cleaned = trim((string) preg_replace('/\s+(WIB|WITA|WIT)$/i', '', $ts));
+
+            // DD-MM-YYYY HH:MM:SS
+            if (preg_match('/^(\d{1,2})-(\d{1,2})-(\d{4})\s+(\d{1,2}):(\d{2}):(\d{2})$/', $cleaned, $m)) {
+                return sprintf('%04d-%02d-%02d %02d:%02d:%02d', (int)$m[3], (int)$m[2], (int)$m[1], (int)$m[4], (int)$m[5], (int)$m[6]);
+            }
+
+            // YYYY-MM-DD HH:MM:SS
+            if (preg_match('/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/', $cleaned)) {
+                return $cleaned;
+            }
+
+            try {
+                return \Carbon\Carbon::parse($cleaned, 'Asia/Jakarta')->timezone('Asia/Jakarta')->format('Y-m-d H:i:s');
+            } catch (\Throwable) {
+                // Fallback below
+            }
+        }
+
+        return now()->timezone('Asia/Jakarta')->format('Y-m-d H:i:s');
+    }
+
+    /**
+     * Send ACK back to ESP32 on retort/csv/ack (QoS 1)
      */
     protected function sendCsvAck($mqtt, string $machineCode, string $filename, string $transferId, string $status, string $message): void
     {
@@ -274,7 +528,7 @@ class MqttSubscribeCommand extends Command
         ];
         try {
             $mqtt->publish('retort/csv/ack', json_encode($ack), 1);
-            $this->info("[CSV ACK] Sent ACK {$status} to {$machineCode}/{$filename}");
+            $this->info("[CSV ACK] Sent ACK {$status} to {$machineCode}/{$filename} (transfer_id: {$transferId})");
         } catch (\Throwable $e) {
             $this->error("[CSV ACK ERR] " . $e->getMessage());
         }
@@ -298,15 +552,27 @@ class MqttSubscribeCommand extends Command
             throw new \RuntimeException("Cannot open file {$filePath}");
         }
 
-        // Peek first line to detect delimiter (\t for TXT, , for CSV)
-        $firstLine = fgets($handle);
+        // Peek first non-empty line to detect delimiter (\t for TXT, ; or , for CSV)
+        $firstLine = false;
+        while (($candidate = fgets($handle)) !== false) {
+            if (trim($candidate, " \t\r\n\xEF\xBB\xBF") !== '') {
+                $firstLine = $candidate;
+                break;
+            }
+        }
         if ($firstLine === false) {
             fclose($handle);
             throw new \RuntimeException("File is empty");
         }
 
         $firstLineTrimmed = trim($firstLine, "\r\n");
-        $delimiter = str_contains($firstLineTrimmed, "\t") ? "\t" : ",";
+        if (str_contains($firstLineTrimmed, "\t")) {
+            $delimiter = "\t";
+        } elseif (str_contains($firstLineTrimmed, ";")) {
+            $delimiter = ";";
+        } else {
+            $delimiter = ",";
+        }
 
         // Parse header line
         $rawHeaders = str_getcsv($firstLineTrimmed, $delimiter);
@@ -332,32 +598,36 @@ class MqttSubscribeCommand extends Command
             $values = str_getcsv($line, $delimiter);
             if ($values === [null] || $values === [] || !is_array($values)) continue;
 
-            $getVal = function(string $key) use ($values, $lowerIndexes) {
-                $k = strtolower($key);
-                return isset($lowerIndexes[$k]) && isset($values[$lowerIndexes[$k]]) ? $values[$lowerIndexes[$k]] : null;
+            $getVal = function(string ...$keys) use ($values, $lowerIndexes) {
+                foreach ($keys as $key) {
+                    $k = strtolower($key);
+                    if (isset($lowerIndexes[$k]) && isset($values[$lowerIndexes[$k]])) {
+                        $val = trim((string)$values[$lowerIndexes[$k]]);
+                        if ($val !== '') {
+                            return $val;
+                        }
+                    }
+                }
+                return null;
             };
 
-            $actualVal = $getVal('actual');
+            $actualVal = $getVal('actual', 'pv', 'temperature', 'temp');
             $actual = ($actualVal !== null && is_numeric($actualVal)) ? (float)$actualVal : 0.0;
 
-            $settingVal = $getVal('setting');
+            $settingVal = $getVal('setting', 'sv', 'target');
             $setting = ($settingVal !== null && is_numeric($settingVal)) ? (float)$settingVal : null;
 
-            $mvVal = $getVal('mv');
+            $mvVal = $getVal('mv', 'heating_mv', 'output');
             $mv = ($mvVal !== null && is_numeric($mvVal)) ? (float)$mvVal : 0.0;
 
-            $phaseVal = $getVal('phase');
+            $phaseVal = $getVal('phase', 'process_status', 'status');
             $phase = ($phaseVal !== null) ? trim((string)$phaseVal) : 'IDLE';
 
             $iso = $getVal('iso');
-            $tj = $getVal('tanggal jam');
-            $ts = ($iso && trim((string)$iso) !== '') ? trim((string)$iso) : ($tj ? trim((string)$tj) : null);
+            $tj = $getVal('tanggal jam', 'ts', 'timestamp', 'recorded_at', 'waktu');
+            $ts = $iso ?? $tj;
 
-            try {
-                $recordedAt = \Carbon\Carbon::parse((string)$ts, 'Asia/Jakarta')->timezone('Asia/Jakarta')->format('Y-m-d H:i:s');
-            } catch (\Throwable) {
-                $recordedAt = now()->timezone('Asia/Jakarta')->format('Y-m-d H:i:s');
-            }
+            $recordedAt = $this->parseRowTimestamp($ts);
 
             $rows[] = [
                 'pv' => $actual,
@@ -404,12 +674,7 @@ class MqttSubscribeCommand extends Command
 
         // Avoid duplicate insertion if exact same process timestamps exist
         $existing = \App\Models\TnProcessHistory::where('source_type', 'esp')
-            ->where(function ($q) use ($controller, $machineCode) {
-                $q->where('device_code', $machineCode);
-                if ($controller) {
-                    $q->orWhere('tn_controller_id', $controller->id);
-                }
-            })
+            ->where('device_code', $machineCode)
             ->where('start_time', $startTime)
             ->where('end_time', $endTime)
             ->first();
